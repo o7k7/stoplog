@@ -106,7 +106,7 @@ func TestToSet_Empty(t *testing.T) {
 }
 
 func TestToRoleGrants(t *testing.T) {
-	grants := toRoleGrants("supervisor:read_file,http_post;worker:read_file")
+	grants := toNamedSets("supervisor:read_file,http_post;worker:read_file")
 	for _, tool := range []string{"read_file", "http_post"} {
 		if _, ok := grants["supervisor"][tool]; !ok {
 			t.Errorf("supervisor missing %q", tool)
@@ -118,13 +118,13 @@ func TestToRoleGrants(t *testing.T) {
 	if _, ok := grants["worker"]["http_post"]; ok {
 		t.Error("worker should not have http_post")
 	}
-	if toRoleGrants("") != nil {
+	if toNamedSets("") != nil {
 		t.Error("empty string should return nil")
 	}
 }
 
 func TestToRoleGrants_MalformedEntry(t *testing.T) {
-	grants := toRoleGrants("no-colon;valid:tool")
+	grants := toNamedSets("no-colon;valid:tool")
 	if _, ok := grants["valid"]; !ok {
 		t.Error("valid entry should parse")
 	}

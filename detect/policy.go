@@ -54,6 +54,9 @@ type Policy struct {
 	// tool gets the narrow command-injection form (see argscan.go). Empty
 	// means "go by the tool's name" (see RunsCommands).
 	ShellTools map[string]struct{}
+	// ToolLabels maps a tool to the labels that say what it does (see
+	// labels.go). Checks that use labels don't cover a tool without any.
+	ToolLabels map[string]map[string]struct{}
 }
 
 // RunsCommands reports whether a tool executes shell commands: by the
@@ -217,6 +220,8 @@ const (
 // "ssn_leak:high:\d{3}-\d{2}-\d{4};api_key:critical:sk-[a-zA-Z0-9]{20,}").
 // SHELL_TOOLS is a comma-separated list of the tools that run commands;
 // leave it empty to go by tool names (see Policy.RunsCommands).
+// TOOL_LABELS says what tools do, as "tool:label,label;tool:label" (e.g.
+// "fetch_page:outside;send_email:sends"); see labels.go for the labels.
 func LoadPolicy() Policy {
 	return Policy{
 		AllowedTools:    toSet(os.Getenv("TOOL_ALLOWLIST")),
@@ -224,11 +229,12 @@ func LoadPolicy() Policy {
 		TokenBudget:     intEnv("TOKEN_BUDGET", defaultTokenBudget),
 		LoopThreshold:   intEnv("LOOP_THRESHOLD", defaultLoopThreshold),
 		MaxFanout:       intEnv("MAX_FANOUT", defaultMaxFanout),
-		RoleGrants:      toRoleGrants(os.Getenv("AGENT_ROLE_GRANTS")),
+		RoleGrants:      toNamedSets(os.Getenv("AGENT_ROLE_GRANTS")),
 		FailClosedTypes: toSet(os.Getenv("FAIL_CLOSED_TYPES")),
 		StripInjection:  boolEnv("STRIP_INJECTION", false),
 		ArgPatterns:     parseArgPatterns(os.Getenv("CUSTOM_ARG_PATTERNS")),
 		ShellTools:      toSet(os.Getenv("SHELL_TOOLS")),
+		ToolLabels:      toNamedSets(os.Getenv("TOOL_LABELS")),
 	}
 }
 
@@ -244,20 +250,22 @@ func boolEnv(name string, fallback bool) bool {
 	return v
 }
 
-func toRoleGrants(raw string) map[string]map[string]struct{} {
+// toNamedSets reads "name:value,value;name:value", the form of
+// AGENT_ROLE_GRANTS and TOOL_LABELS. An entry without a name is skipped.
+func toNamedSets(raw string) map[string]map[string]struct{} {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
-	grants := make(map[string]map[string]struct{})
+	sets := make(map[string]map[string]struct{})
 	for entry := range strings.SplitSeq(raw, ";") {
-		role, tools, ok := strings.Cut(strings.TrimSpace(entry), ":")
-		if !ok || role == "" {
+		name, values, ok := strings.Cut(strings.TrimSpace(entry), ":")
+		if !ok || name == "" {
 			continue
 		}
-		grants[role] = toSet(tools)
+		sets[name] = toSet(values)
 	}
-	return grants
+	return sets
 }
 
 func intEnv(name string, fallback int) int {

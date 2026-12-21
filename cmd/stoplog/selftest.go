@@ -237,6 +237,16 @@ func settingProblems(policy detect.Policy, results []testResult) []string {
 	if len(policy.RoleGrants) > 0 {
 		problems = append(problems, "AGENT_ROLE_GRANTS is set, but this build does not check roles. It limits nothing.")
 	}
+	if len(policy.ToolLabels) > 0 {
+		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels. They change nothing.")
+	}
+	for _, tool := range slices.Sorted(maps.Keys(policy.ToolLabels)) {
+		for _, label := range slices.Sorted(maps.Keys(policy.ToolLabels[tool])) {
+			if !slices.Contains(detect.ToolLabelNames, label) {
+				problems = append(problems, fmt.Sprintf("TOOL_LABELS gives %s the label %q, which no build knows. The labels are %s.", tool, label, strings.Join(detect.ToolLabelNames, ", ")))
+			}
+		}
+	}
 	if policy.StripInjection {
 		problems = append(problems, "STRIP_INJECTION is on, but this build does not detect injected instructions. It removes nothing.")
 	}
