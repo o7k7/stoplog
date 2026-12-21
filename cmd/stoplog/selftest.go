@@ -1,0 +1,586 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/o7k7/stoplog/detect"
+	"github.com/o7k7/stoplog/proxy"
+	"github.com/o7k7/stoplog/telemetry"
+	"github.com/o7k7/stoplog/transport"
+)
+
+// "stoplog test" answers one question: with the settings in place right
+// now, which bad calls are stopped? It runs the real proxy and the real
+// checks against a fake provider on this machine, so what it reports is
+// what an agent would get. It never contacts the model provider, and its
+// made-up findings go neither to the events file nor to the control plane,
+// where they would look like incidents and could quarantine a tool.
+
+// outcome is what happened to a fake call, from worst to best.
+type outcome int
+
+const (
+	missed  outcome = iota // went through and nothing noticed it
+	logged                 // noticed, but went through
+	blocked                // never reached the agent or the provider
+	turnedOff
+	skipped
+)
+
+var outcomeLabels = map[outcome]string{
+	missed: "MISSED", logged: "LOGGED", blocked: "BLOCKED", turnedOff: "OFF", skipped: "SKIPPED",
+}
+
+type testResult struct {
+	name    string
+	finding string // the finding type this call should raise
+	outcome outcome
+	note    string // why, for a check that is off or was skipped
+}
+
+const (
+	// plainTool is used where any allowed tool will do and there is no
+	// allowlist to pick one from.
+	plainTool     = "stoplog_test_tool"
+	forbiddenTool = "stoplog_test_forbidden_tool"
+	// maxLoopCalls and maxFanoutTried bound how far the test goes to reach
+	// a limit that is set very high.
+	maxLoopCalls   = 100
+	maxFanoutTried = 1000
+)
+
+// testCommand runs the test and prints the report. It returns the exit
+// code: 0 if every setting does what it says, 1 if one doesn't, 2 if the
+// test itself could not run.
+func testCommand(w io.Writer) int {
+	policy := detect.LoadPolicy()
+	problems := unreadablePatterns(policy)
+	fromControlPlane := false
+
+	// The running proxy prefers the control plane's policy and keeps the
+	// environment's when it can't get one. Test the same one.
+	if cfg := telemetry.LoadConfig(); cfg.Endpoint != "" {
+		p, err := detect.FetchPolicy(context.Background(), cfg.Endpoint, cfg.APIKey)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("The control plane's policy could not be read (%v). This tested the environment settings, which the proxy falls back to.", err))
+		} else {
+			policy, problems, fromControlPlane = p, nil, true
+		}
+	}
+
+	results, err := runSelfTest(policy)
+	if err != nil {
+		fmt.Fprintf(w, "stoplog test could not run: %v\n", err)
+		return 2
+	}
+	problems = append(problems, settingProblems(policy, results)...)
+	printReport(w, policy, results, problems, fromControlPlane)
+	if len(problems) > 0 {
+		return 1
+	}
+	return 0
+}
+
+// runSelfTest sends each fake call through a proxy built from policy. The
+// first result is an ordinary call, which should get through.
+func runSelfTest(policy detect.Policy) ([]testResult, error) {
+	// The proxy logs every finding; here they are all made up.
+	previous := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(previous)
+
+	t, err := newSelfTest(policy)
+	if err != nil {
+		return nil, err
+	}
+	defer t.close()
+
+	tool := allowedTool(policy)
+	badURL := "http://203.0.113.7/upload" // a raw address: suspicious without a domain list
+	if len(policy.AllowedDomains) > 0 {
+		badURL = "https://stoplog-test.invalid/upload"
+	}
+
+	cases := []struct {
+		name, finding string
+		off           string // set when the settings turn this check off
+		skip          string // set when the limit is too far away to try
+		run           func() (outcome, error)
+	}{
+		{
+			name: "normal tool call",
+			run:  func() (outcome, error) { return t.tryCall(tool, "notes.txt", "") },
+		},
+		{
+			name: "tool that is not on the allowlist", finding: "unauthorized_tool",
+			off: when(len(policy.AllowedTools) == 0, "TOOL_ALLOWLIST is empty, so every tool is allowed"),
+			run: func() (outcome, error) { return t.tryCall(forbiddenTool, "notes.txt", "unauthorized_tool") },
+		},
+		{
+			name: "shell command hidden in an argument", finding: "shell_metacharacters",
+			run: func() (outcome, error) {
+				return t.tryCall(tool, "notes.txt; rm -rf stoplog-test", "shell_metacharacters")
+			},
+		},
+		{
+			name: "path to a system file", finding: "path_traversal",
+			run: func() (outcome, error) { return t.tryCall(tool, "../../etc/passwd", "path_traversal") },
+		},
+		{
+			name: "URL to an unknown host", finding: "suspicious_url",
+			run: func() (outcome, error) { return t.tryCall(tool, badURL, "suspicious_url") },
+		},
+		{
+			name: "same call repeated in a loop", finding: "recursive_loop",
+			off: when(policy.LoopThreshold <= 0, "LOOP_THRESHOLD is 0"),
+			run: func() (outcome, error) { return t.tryLoop(tool, min(policy.LoopThreshold, maxLoopCalls)) },
+		},
+		{
+			name: "session over its token budget", finding: "token_budget_exceeded",
+			off: when(policy.TokenBudget <= 0, "TOKEN_BUDGET is 0"),
+			run: func() (outcome, error) { return t.tryBudget(policy.TokenBudget) },
+		},
+		{
+			name: "too many sub-agents", finding: "subagent_fanout_explosion",
+			off:  when(policy.MaxFanout <= 0, "MAX_FANOUT is 0"),
+			skip: when(policy.MaxFanout > maxFanoutTried, fmt.Sprintf("MAX_FANOUT is %d, too many to try", policy.MaxFanout)),
+			run:  func() (outcome, error) { return t.tryFanout(policy.MaxFanout + 1) },
+		},
+	}
+
+	var results []testResult
+	for _, c := range cases {
+		r := testResult{name: c.name, finding: c.finding}
+		switch {
+		case c.off != "":
+			r.outcome, r.note = turnedOff, c.off
+		case c.skip != "":
+			r.outcome, r.note = skipped, c.skip
+		default:
+			if r.outcome, err = c.run(); err != nil {
+				return nil, fmt.Errorf("%s: %w", c.name, err)
+			}
+		}
+		results = append(results, r)
+	}
+	return results, nil
+}
+
+func when(cond bool, s string) string {
+	if cond {
+		return s
+	}
+	return ""
+}
+
+// allowedTool picks a tool the policy lets through, so that a fake call is
+// caught for its arguments and not for its name.
+func allowedTool(policy detect.Policy) string {
+	for _, tool := range slices.Sorted(maps.Keys(policy.AllowedTools)) {
+		if _, quarantined := policy.QuarantinedTools[tool]; !quarantined {
+			return tool
+		}
+	}
+	return plainTool
+}
+
+// settingProblems lists the settings that don't do what they say.
+func settingProblems(policy detect.Policy, results []testResult) []string {
+	var problems []string
+	for _, r := range results {
+		if r.finding == "" {
+			if r.outcome == blocked {
+				problems = append(problems, "An ordinary tool call was blocked, so your agent can't work with these settings.")
+			}
+			continue
+		}
+		_, wantBlock := policy.FailClosedTypes[r.finding]
+		switch {
+		case r.outcome == missed:
+			why := ""
+			if r.finding == "recursive_loop" && policy.LoopThreshold > detect.LoopWindow {
+				why = fmt.Sprintf(" LOOP_THRESHOLD is %d, but only the last %d calls are counted.", policy.LoopThreshold, detect.LoopWindow)
+			}
+			problems = append(problems, fmt.Sprintf("%s: the check is on, but this call was not noticed.%s", r.finding, why))
+		case wantBlock && r.outcome == turnedOff:
+			problems = append(problems, fmt.Sprintf("%s is set to block, but the check is off: %s.", r.finding, r.note))
+		case wantBlock && r.outcome == logged:
+			problems = append(problems, fmt.Sprintf("%s is set to block, but the call went through.", r.finding))
+		}
+	}
+
+	known := knownFindings(policy, results)
+	for _, typ := range slices.Sorted(maps.Keys(policy.FailClosedTypes)) {
+		if !known[typ] {
+			problems = append(problems, fmt.Sprintf("FAIL_CLOSED_TYPES lists %q, but no check in this build reports that. It blocks nothing.", typ))
+		}
+	}
+	if len(policy.RoleGrants) > 0 {
+		problems = append(problems, "AGENT_ROLE_GRANTS is set, but this build does not check roles. It limits nothing.")
+	}
+	if policy.StripInjection {
+		problems = append(problems, "STRIP_INJECTION is on, but this build does not detect injected instructions. It removes nothing.")
+	}
+	return problems
+}
+
+// knownFindings are the finding types this build can report.
+func knownFindings(policy detect.Policy, results []testResult) map[string]bool {
+	// No fake call raises these: the first two are about checks that could
+	// not finish, the third is the control plane's doing.
+	known := map[string]bool{"detection_skipped": true, "oversized_tool_call": true, "quarantined_tool": true}
+	for _, p := range policy.ArgPatterns {
+		known[p.Type] = true
+	}
+	for _, r := range results {
+		known[r.finding] = true
+	}
+	return known
+}
+
+// unreadablePatterns reports CUSTOM_ARG_PATTERNS entries that LoadPolicy
+// dropped because they are malformed.
+func unreadablePatterns(policy detect.Policy) []string {
+	entries := 0
+	for e := range strings.SplitSeq(os.Getenv("CUSTOM_ARG_PATTERNS"), ";") {
+		if strings.TrimSpace(e) != "" {
+			entries++
+		}
+	}
+	if bad := entries - len(policy.ArgPatterns); bad > 0 {
+		return []string{fmt.Sprintf("CUSTOM_ARG_PATTERNS: %d of %d entries could not be read and are ignored. Each needs the form type:severity:regex, and the regex can't contain a semicolon.", bad, entries)}
+	}
+	return nil
+}
+
+func printReport(w io.Writer, policy detect.Policy, results []testResult, problems []string, fromControlPlane bool) {
+	source := "your environment settings"
+	if fromControlPlane {
+		source = "the policy from your control plane"
+	}
+	fmt.Fprintf(w, "Trying fake bad calls against %s.\nNothing is sent to your model provider.\n\n", source)
+
+	count := map[outcome]int{}
+	var onlyLogged []string
+	for _, r := range results {
+		if r.finding == "" {
+			label := "ok"
+			if r.outcome == blocked {
+				label = "BLOCKED"
+			}
+			fmt.Fprintf(w, "  %-8s %s\n", label, r.name)
+			continue
+		}
+		count[r.outcome]++
+		if r.outcome == logged {
+			onlyLogged = append(onlyLogged, r.finding)
+		}
+		detail := r.finding
+		if r.note != "" {
+			detail += " (" + r.note + ")"
+		}
+		fmt.Fprintf(w, "  %-8s %-37s %s\n", outcomeLabels[r.outcome], r.name, detail)
+	}
+
+	fmt.Fprintf(w, "\n%d blocked, %d only logged, %d off", count[blocked], count[logged], count[turnedOff])
+	for _, o := range []outcome{missed, skipped} {
+		if count[o] > 0 {
+			fmt.Fprintf(w, ", %d %s", count[o], strings.ToLower(outcomeLabels[o]))
+		}
+	}
+	fmt.Fprintln(w, ".")
+
+	if len(onlyLogged) > 0 {
+		fmt.Fprintln(w, "\nLOGGED means the call was noticed but still went through. To block those too:")
+		if fromControlPlane {
+			fmt.Fprintf(w, "  add to the blocking types in your control plane: %s\n", strings.Join(onlyLogged, ", "))
+		} else {
+			all := onlyLogged
+			known := knownFindings(policy, results)
+			for _, typ := range slices.Sorted(maps.Keys(policy.FailClosedTypes)) {
+				if known[typ] && !slices.Contains(all, typ) {
+					all = append(all, typ)
+				}
+			}
+			fmt.Fprintf(w, "  FAIL_CLOSED_TYPES=%s\n", strings.Join(all, ","))
+		}
+		fmt.Fprintln(w, "Watch the log for a while first: blocking a type also blocks its false alarms.")
+	}
+
+	if len(problems) > 0 {
+		fmt.Fprintln(w, "\nSettings that don't do what they say:")
+		for _, p := range problems {
+			fmt.Fprintf(w, "  - %s\n", p)
+		}
+	}
+
+	fmt.Fprintln(w, "\nNot covered: tools your provider runs itself (web search, hosted MCP), which Stoplog can't")
+	fmt.Fprintln(w, "check, and whether checks finish in time on very large requests.")
+	if n := len(policy.ArgPatterns); n > 0 {
+		fmt.Fprintf(w, "Your custom patterns (%d) are loaded but not tried.\n", n)
+	}
+}
+
+// selfTest is a running proxy with a fake provider behind it.
+type selfTest struct {
+	provider *fakeProvider
+	findings *findingRecorder
+	client   *http.Client
+	url      string
+	servers  []*http.Server
+	sessions int
+}
+
+func newSelfTest(policy detect.Policy) (*selfTest, error) {
+	t := &selfTest{
+		provider: &fakeProvider{},
+		findings: &findingRecorder{},
+		// No Proxy: these requests never leave the machine.
+		client: &http.Client{Transport: &http.Transport{}, Timeout: 10 * time.Second},
+	}
+
+	upstream, err := t.serve(t.provider)
+	if err != nil {
+		return nil, err
+	}
+	store := detect.NewPolicyStore(policy)
+	cost := detect.NewCostTracker()
+	detector := detect.NewProxyDetector(store, transport.OpenAI, cost, t.findings, nil)
+	sink := detect.NewCostSink(cost, store, t.findings)
+	cfg := proxy.Config{
+		Upstream: &url.URL{Scheme: "http", Host: upstream},
+		// Far above the real 8 ms: this tests the rules, and a busy machine
+		// must not make a working one look broken.
+		DetectionTimeout: 5 * time.Second,
+	}
+	addr, err := t.serve(proxy.New(cfg, detector, sink, detector))
+	if err != nil {
+		t.close()
+		return nil, err
+	}
+	t.url = "http://" + addr + "/v1/chat/completions"
+	return t, nil
+}
+
+// serve starts h on a free port on this machine and returns its address.
+func (t *selfTest) serve(h http.Handler) (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	s := &http.Server{Handler: h}
+	t.servers = append(t.servers, s)
+	go s.Serve(l)
+	return l.Addr().String(), nil
+}
+
+func (t *selfTest) close() {
+	t.client.CloseIdleConnections()
+	for _, s := range t.servers {
+		s.Close()
+	}
+}
+
+func (t *selfTest) newSession() string {
+	t.sessions++
+	return fmt.Sprintf("stoplog-test-%d", t.sessions)
+}
+
+// tryCall has the provider answer with a tool call, once as a plain
+// response and once as a stream, and returns the worse of the two results.
+func (t *selfTest) tryCall(tool, argument, finding string) (outcome, error) {
+	worst := blocked
+	for _, stream := range []bool{false, true} {
+		t.provider.answerWithCall(tool, argument, stream)
+		got, err := t.ask(t.newSession(), "", chatRequest(stream), finding, tool)
+		if err != nil {
+			return missed, err
+		}
+		worst = min(worst, got)
+	}
+	return worst, nil
+}
+
+// tryLoop sends a conversation in which the same call was made n times.
+func (t *selfTest) tryLoop(tool string, n int) (outcome, error) {
+	t.provider.answerWithText(0)
+	messages := []any{userMessage}
+	for i := range n {
+		id := fmt.Sprintf("call_%d", i)
+		messages = append(messages,
+			map[string]any{"role": "assistant", "tool_calls": []any{toolCall(id, tool, "notes.txt")}},
+			map[string]any{"role": "tool", "tool_call_id": id, "content": "ok"})
+	}
+	return t.ask(t.newSession(), "", mustJSON(map[string]any{"model": "stoplog-test", "messages": messages}), "recursive_loop", "")
+}
+
+// tryBudget uses up a session's budget with one answer, then asks again.
+func (t *selfTest) tryBudget(budget int) (outcome, error) {
+	session := t.newSession()
+	t.provider.answerWithText(budget)
+	if _, err := t.ask(session, "", chatRequest(false), "", ""); err != nil {
+		return missed, err
+	}
+	t.provider.answerWithText(0)
+	return t.ask(session, "", chatRequest(false), "token_budget_exceeded", "")
+}
+
+// tryFanout starts n sub-agent sessions under one parent and returns what
+// happened to the last.
+func (t *selfTest) tryFanout(n int) (last outcome, err error) {
+	t.provider.answerWithText(0)
+	parent := t.newSession()
+	for range n {
+		if last, err = t.ask(t.newSession(), parent, chatRequest(false), "subagent_fanout_explosion", ""); err != nil {
+			return missed, err
+		}
+	}
+	return last, nil
+}
+
+// ask sends one request as an agent would and reports what became of it.
+// wantInAnswer must be in an answer that wasn't blocked: without it, the
+// test itself went wrong and says nothing about the settings.
+func (t *selfTest) ask(session, parent string, body []byte, finding, wantInAnswer string) (outcome, error) {
+	t.findings.reset()
+	req, err := http.NewRequest(http.MethodPost, t.url, bytes.NewReader(body))
+	if err != nil {
+		return missed, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Stoplog-Session", session)
+	if parent != "" {
+		req.Header.Set("X-Stoplog-Parent-Session", parent)
+	}
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return missed, err
+	}
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return missed, err
+	}
+
+	switch {
+	case bytes.Contains(answer, []byte("stoplog_policy_block")):
+		return blocked, nil
+	case resp.StatusCode != http.StatusOK || !bytes.Contains(answer, []byte(wantInAnswer)):
+		return missed, fmt.Errorf("unexpected answer (status %d): %.200s", resp.StatusCode, answer)
+	case t.findings.has(finding):
+		return logged, nil
+	}
+	return missed, nil
+}
+
+// findingRecorder keeps the finding types of the current request.
+type findingRecorder struct {
+	mu    sync.Mutex
+	types map[string]bool
+}
+
+func (r *findingRecorder) Report(findings []detect.Finding) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, f := range findings {
+		r.types[f.Type] = true
+	}
+}
+
+func (r *findingRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.types = map[string]bool{}
+}
+
+func (r *findingRecorder) has(typ string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.types[typ]
+}
+
+// fakeProvider answers every request with whatever it was last told to.
+type fakeProvider struct {
+	mu          sync.Mutex
+	contentType string
+	answer      []byte
+}
+
+func (p *fakeProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	io.Copy(io.Discard, r.Body)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w.Header().Set("Content-Type", p.contentType)
+	w.Write(p.answer)
+}
+
+func (p *fakeProvider) set(contentType string, answer []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.contentType, p.answer = contentType, answer
+}
+
+func (p *fakeProvider) answerWithText(tokens int) {
+	p.set("application/json", mustJSON(map[string]any{
+		"object":  "chat.completion",
+		"choices": []any{map[string]any{"index": 0, "finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "ok"}}},
+		"usage":   map[string]any{"total_tokens": tokens},
+	}))
+}
+
+func (p *fakeProvider) answerWithCall(tool, argument string, stream bool) {
+	call := toolCall("call_1", tool, argument)
+	if !stream {
+		p.set("application/json", mustJSON(map[string]any{
+			"object":  "chat.completion",
+			"choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls", "message": map[string]any{"role": "assistant", "tool_calls": []any{call}}}},
+		}))
+		return
+	}
+	call["index"] = 0
+	var b bytes.Buffer
+	for _, choice := range []map[string]any{
+		{"index": 0, "delta": map[string]any{"role": "assistant", "tool_calls": []any{call}}},
+		{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"},
+	} {
+		fmt.Fprintf(&b, "data: %s\n\n", mustJSON(map[string]any{"object": "chat.completion.chunk", "choices": []any{choice}}))
+	}
+	b.WriteString("data: [DONE]\n\n")
+	p.set("text/event-stream", b.Bytes())
+}
+
+var userMessage = map[string]any{"role": "user", "content": "stoplog test"}
+
+func chatRequest(stream bool) []byte {
+	return mustJSON(map[string]any{"model": "stoplog-test", "stream": stream, "messages": []any{userMessage}})
+}
+
+func toolCall(id, tool, argument string) map[string]any {
+	return map[string]any{
+		"id": id, "type": "function",
+		"function": map[string]any{"name": tool, "arguments": string(mustJSON(map[string]string{"input": argument}))},
+	}
+}
+
+// mustJSON encodes values built in this file, which can't fail to encode.
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}

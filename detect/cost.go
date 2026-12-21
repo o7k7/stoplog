@@ -14,8 +14,11 @@ import (
 const (
 	sessionTTL    = 4 * time.Hour
 	evictInterval = 15 * time.Minute
-	loopWindow    = 20
 )
+
+// LoopWindow is how many recent calls of a session the loop check looks
+// back over. A LoopThreshold above it can never be reached.
+const LoopWindow = 20
 
 // CostTracker holds the stateful, per-session counters behind cost-runaway
 // and infinite-loop detection: cumulative token usage, repeated-call
@@ -30,12 +33,12 @@ type CostTracker struct {
 	lastSeen map[string]time.Time
 }
 
-// loopState tracks a sliding window of the last loopWindow call hashes per
+// loopState tracks a sliding window of the last LoopWindow call hashes per
 // session. counts[h] is the number of times hash h appears in the window,
 // so alternating patterns like A B A B are detected just like consecutive
 // repeats.
 type loopState struct {
-	buf    [loopWindow]string
+	buf    [LoopWindow]string
 	head   int
 	size   int
 	counts map[string]int
@@ -45,7 +48,7 @@ func (s *loopState) add(hash string) int {
 	if s.counts == nil {
 		s.counts = make(map[string]int)
 	}
-	if s.size == loopWindow {
+	if s.size == LoopWindow {
 		oldest := s.buf[s.head]
 		if s.counts[oldest]--; s.counts[oldest] == 0 {
 			delete(s.counts, oldest)
@@ -54,7 +57,7 @@ func (s *loopState) add(hash string) int {
 		s.size++
 	}
 	s.buf[s.head] = hash
-	s.head = (s.head + 1) % loopWindow
+	s.head = (s.head + 1) % LoopWindow
 	s.counts[hash]++
 	return s.counts[hash]
 }

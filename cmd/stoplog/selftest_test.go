@@ -1,0 +1,173 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/o7k7/stoplog/detect"
+)
+
+// everySetting is each environment variable the command reads, so a test
+// starts from nothing whatever the shell running it has set.
+var everySetting = []string{
+	"TOOL_ALLOWLIST", "ALLOWED_DOMAINS", "TOKEN_BUDGET", "LOOP_THRESHOLD", "MAX_FANOUT",
+	"AGENT_ROLE_GRANTS", "FAIL_CLOSED_TYPES", "STRIP_INJECTION", "CUSTOM_ARG_PATTERNS",
+	"SHELL_TOOLS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
+}
+
+const everyBlock = "unauthorized_tool,shell_metacharacters,path_traversal,suspicious_url," +
+	"recursive_loop,token_budget_exceeded,subagent_fanout_explosion"
+
+func runTest(t *testing.T, env map[string]string) (code int, out string) {
+	t.Helper()
+	for _, name := range everySetting {
+		t.Setenv(name, env[name])
+	}
+	var b bytes.Buffer
+	code = testCommand(&b)
+	return code, b.String()
+}
+
+// wantLine checks that one line of the report has both the label and the
+// finding type.
+func wantLine(t *testing.T, out, label, finding string) {
+	t.Helper()
+	for line := range strings.Lines(out) {
+		if f := strings.Fields(line); len(f) > 0 && f[0] == label && strings.Contains(line, finding) {
+			return
+		}
+	}
+	t.Errorf("no %s line for %s in:\n%s", label, finding, out)
+}
+
+func TestSelfTest_DefaultsOnlyLog(t *testing.T) {
+	code, out := runTest(t, nil)
+	if code != 0 {
+		t.Errorf("exit code %d, want 0: logging only is the documented default\n%s", code, out)
+	}
+	wantLine(t, out, "ok", "normal tool call")
+	wantLine(t, out, "OFF", "unauthorized_tool")
+	for _, f := range strings.Split(everyBlock, ",")[1:] {
+		wantLine(t, out, "LOGGED", f)
+	}
+}
+
+func TestSelfTest_EverythingBlocked(t *testing.T) {
+	for name, extra := range map[string]map[string]string{
+		"plain tool":    {"TOOL_ALLOWLIST": "read_file,http_get"},
+		"command tool":  {"TOOL_ALLOWLIST": "bash"},
+		"domain list":   {"TOOL_ALLOWLIST": "read_file", "ALLOWED_DOMAINS": "api.example.com"},
+		"small limits":  {"TOOL_ALLOWLIST": "read_file", "TOKEN_BUDGET": "1", "LOOP_THRESHOLD": "2", "MAX_FANOUT": "1"},
+		"other wording": {"TOOL_ALLOWLIST": " read_file , http_get "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			extra["FAIL_CLOSED_TYPES"] = everyBlock
+			code, out := runTest(t, extra)
+			if code != 0 {
+				t.Errorf("exit code %d, want 0\n%s", code, out)
+			}
+			wantLine(t, out, "ok", "normal tool call")
+			for f := range strings.SplitSeq(everyBlock, ",") {
+				wantLine(t, out, "BLOCKED", f)
+			}
+		})
+	}
+}
+
+// A setting that doesn't do what it says is what the command exists to
+// find: each of these must be named, with exit code 1.
+func TestSelfTest_SettingsThatDoNotHold(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"misspelled type":           {map[string]string{"FAIL_CLOSED_TYPES": "unauthorised_tool"}, `"unauthorised_tool"`},
+		"blocking without a list":   {map[string]string{"FAIL_CLOSED_TYPES": "unauthorized_tool"}, "unauthorized_tool is set to block, but the check is off"},
+		"blocking a disabled limit": {map[string]string{"FAIL_CLOSED_TYPES": "token_budget_exceeded", "TOKEN_BUDGET": "0"}, "TOKEN_BUDGET is 0"},
+		"loop limit out of reach":   {map[string]string{"LOOP_THRESHOLD": "50"}, "LOOP_THRESHOLD is 50, but only the last 20 calls are counted"},
+		"roles":                     {map[string]string{"AGENT_ROLE_GRANTS": "worker:read_file"}, "AGENT_ROLE_GRANTS"},
+		"strip injection":           {map[string]string{"STRIP_INJECTION": "true"}, "STRIP_INJECTION"},
+		"broken pattern":            {map[string]string{"CUSTOM_ARG_PATTERNS": "ok:high:abc;broken:high:("}, "1 of 2 entries"},
+		"everything blocked": {map[string]string{
+			"CUSTOM_ARG_PATTERNS": "any:high:.", "FAIL_CLOSED_TYPES": "any"}, "An ordinary tool call was blocked"},
+		"control plane down": {map[string]string{"CONTROLPLANE_URL": "http://127.0.0.1:1"}, "control plane's policy could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out := runTest(t, tc.env)
+			if code != 1 || !strings.Contains(out, tc.want) {
+				t.Errorf("exit code %d, want 1 and a mention of %q\n%s", code, tc.want, out)
+			}
+		})
+	}
+}
+
+func TestSelfTest_SuggestionLeavesOutUnknownTypes(t *testing.T) {
+	_, out := runTest(t, map[string]string{"FAIL_CLOSED_TYPES": "path_traversal,unauthorised_tool"})
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, "FAIL_CLOSED_TYPES=") {
+			if strings.Contains(line, "unauthorised_tool") || strings.Count(line, "path_traversal") != 1 {
+				t.Errorf("suggested %q", line)
+			}
+			return
+		}
+	}
+	t.Errorf("no suggestion in:\n%s", out)
+}
+
+func TestSelfTest_UsesControlPlanePolicy(t *testing.T) {
+	var posts atomic.Int64
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			posts.Add(1)
+			return
+		}
+		if r.URL.Path != "/v1/policy" || r.Header.Get("Authorization") != "Bearer k" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+		io.WriteString(w, `{"allowed_tools":["search"],"token_budget":10,"loop_threshold":3,"max_fanout":2,"fail_closed_types":["unauthorized_tool"]}`)
+	}))
+	defer cp.Close()
+
+	code, out := runTest(t, map[string]string{"CONTROLPLANE_URL": cp.URL, "CONTROLPLANE_API_KEY": "k", "TOOL_ALLOWLIST": "", "FAIL_CLOSED_TYPES": "not_a_type"})
+	if code != 0 {
+		t.Errorf("exit code %d, want 0\n%s", code, out)
+	}
+	wantLine(t, out, "BLOCKED", "unauthorized_tool")
+	if n := posts.Load(); n != 0 {
+		t.Errorf("%d made-up events were sent to the control plane", n)
+	}
+}
+
+// The made-up findings must not look like real ones anywhere, and the real
+// provider must not be contacted.
+func TestSelfTest_LeavesNoTrace(t *testing.T) {
+	var hits atomic.Int64
+	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer provider.Close()
+	events := filepath.Join(t.TempDir(), "events.jsonl")
+
+	runTest(t, map[string]string{"UPSTREAM_URL": provider.URL, "EVENTS_FILE": events})
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the provider got %d requests", n)
+	}
+	if _, err := os.Stat(events); !os.IsNotExist(err) {
+		t.Errorf("events file was touched: %v", err)
+	}
+}
+
+// If the proxy let a call through that is set to block, the report has to
+// say so.
+func TestSettingProblems_BlockThatDoesNotHold(t *testing.T) {
+	policy := detect.Policy{FailClosedTypes: map[string]struct{}{"path_traversal": {}}}
+	got := settingProblems(policy, []testResult{{name: "x", finding: "path_traversal", outcome: logged}})
+	if len(got) != 1 || !strings.Contains(got[0], "the call went through") {
+		t.Errorf("got %q", got)
+	}
+}
