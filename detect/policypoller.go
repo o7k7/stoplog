@@ -3,15 +3,22 @@ package detect
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
 const policyPollInterval = 30 * time.Second
 
 var policyClient = &http.Client{Timeout: 5 * time.Second}
+
+// ErrNoPolicy means the control plane answered, and has no policy saved for
+// this tenant yet. The proxy then keeps the environment's.
+var ErrNoPolicy = errors.New("no policy is saved in the control plane yet")
 
 // FetchPolicy reads the tenant's policy from the control plane once.
 func FetchPolicy(ctx context.Context, endpoint, apiKey string) (Policy, error) {
@@ -26,6 +33,13 @@ func FetchPolicy(ctx context.Context, endpoint, apiKey string) (Policy, error) {
 		return Policy{}, fmt.Errorf("fetch failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// Only the control plane's own words count: a wrong address also
+		// answers 404, and that is a mistake worth reporting.
+		if body, _ := io.ReadAll(io.LimitReader(resp.Body, 64)); strings.TrimSpace(string(body)) == "no policy set" {
+			return Policy{}, ErrNoPolicy
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return Policy{}, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}

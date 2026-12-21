@@ -145,6 +145,28 @@ func TestSelfTest_UsesControlPlanePolicy(t *testing.T) {
 	}
 }
 
+// A control plane without a saved policy is a normal new install: the proxy
+// runs on the environment settings then, and so does the test. Any other 404
+// means the address is wrong.
+func TestSelfTest_ControlPlaneWithoutAPolicy(t *testing.T) {
+	for body, wantCode := range map[string]int{"no policy set": 0, "404 page not found": 1} {
+		t.Run(body, func(t *testing.T) {
+			cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, body, http.StatusNotFound)
+			}))
+			defer cp.Close()
+			code, out := runTest(t, map[string]string{"CONTROLPLANE_URL": cp.URL, "TOOL_ALLOWLIST": "search", "FAIL_CLOSED_TYPES": "unauthorized_tool"})
+			if code != wantCode {
+				t.Errorf("exit code %d, want %d\n%s", code, wantCode, out)
+			}
+			wantLine(t, out, "BLOCKED", "unauthorized_tool")
+			if told := strings.Contains(out, "no policy saved yet"); told != (wantCode == 0) {
+				t.Errorf("says no policy is saved: %v\n%s", told, out)
+			}
+		})
+	}
+}
+
 // The made-up findings must not look like real ones anywhere, and the real
 // provider must not be contacted.
 func TestSelfTest_LeavesNoTrace(t *testing.T) {
