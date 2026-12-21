@@ -137,6 +137,11 @@ MAX_FANOUT=10
 # Tools that run shell commands  (empty = go by name: bash, shell, run_command, ...)
 SHELL_TOOLS=bash,run_job
 
+# What your tools do  (used by checks in the Pro build, the free one ignores it)
+#   outside = reads content other people wrote    private = reads secrets or private data
+#   changes = writes, deletes, runs or pays       sends   = can send data out
+TOOL_LABELS=fetch_page:outside;read_crm:private;send_email:sends
+
 # Custom argument patterns  (type:severity:regex, semicolon-separated)
 CUSTOM_ARG_PATTERNS=ssn_leak:high:\d{3}-\d{2}-\d{4};api_key:critical:sk-[a-zA-Z0-9]{20,}
 

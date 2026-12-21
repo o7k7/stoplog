@@ -147,6 +147,7 @@ Set on the sidecar process:
 | `TOOL_ALLOWLIST` | `tool_a,tool_b` | Tools your agent is authorized to call. Unset = no restriction (log-only). |
 | `ALLOWED_DOMAINS` | `api.example.com,internal.svc` | Domains tool-output URLs are allowed to reference. Unset = only raw-IP hosts are flagged. |
 | `AGENT_ROLE_GRANTS` | `supervisor:read_file,http_post;worker:read_file` | Per-role tool grants, checked against `X-Stoplog-Agent-Role`. Pro build only: the free build ignores it. |
+| `TOOL_LABELS` | `fetch_page:outside;read_crm:private;send_email:sends` | What your tools do: `outside` reads content other people wrote, `private` reads secrets or private data, `changes` writes, deletes, runs or pays, `sends` can send data out. A tool can have several, separated by commas. Pro build only: the free build ignores it. |
 | `TOKEN_BUDGET` | integer, default `100000` | Per-session prompt+completion token ceiling. `0` disables. |
 | `LOOP_THRESHOLD` | integer, default `4` | Repeats of the same (tool, args) hash before flagging a recursive loop. `0` disables. |
 | `MAX_FANOUT` | integer, default `10` | Max sub-agents a session may spawn (via `X-Stoplog-Parent-Session`). `0` disables. |

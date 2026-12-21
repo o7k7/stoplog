@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -69,16 +70,20 @@ const (
 func testCommand(w io.Writer) int {
 	policy := detect.LoadPolicy()
 	problems := unreadablePatterns(policy)
-	fromControlPlane := false
+	fromControlPlane, source := false, "your environment settings"
 
 	// The running proxy prefers the control plane's policy and keeps the
 	// environment's when it can't get one. Test the same one.
 	if cfg := telemetry.LoadConfig(); cfg.Endpoint != "" {
 		p, err := detect.FetchPolicy(context.Background(), cfg.Endpoint, cfg.APIKey)
-		if err != nil {
+		switch {
+		case errors.Is(err, detect.ErrNoPolicy):
+			source += " (your control plane has no policy saved yet)"
+		case err != nil:
 			problems = append(problems, fmt.Sprintf("The control plane's policy could not be read (%v). This tested the environment settings, which the proxy falls back to.", err))
-		} else {
-			policy, problems, fromControlPlane = p, nil, true
+		default:
+			policy, problems = p, nil
+			fromControlPlane, source = true, "the policy from your control plane"
 		}
 	}
 
@@ -88,7 +93,7 @@ func testCommand(w io.Writer) int {
 		return 2
 	}
 	problems = append(problems, settingProblems(policy, results)...)
-	printReport(w, policy, results, problems, fromControlPlane)
+	printReport(w, policy, results, problems, source, fromControlPlane)
 	if len(problems) > 0 {
 		return 1
 	}
@@ -232,6 +237,16 @@ func settingProblems(policy detect.Policy, results []testResult) []string {
 	if len(policy.RoleGrants) > 0 {
 		problems = append(problems, "AGENT_ROLE_GRANTS is set, but this build does not check roles. It limits nothing.")
 	}
+	if len(policy.ToolLabels) > 0 {
+		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels. They change nothing.")
+	}
+	for _, tool := range slices.Sorted(maps.Keys(policy.ToolLabels)) {
+		for _, label := range slices.Sorted(maps.Keys(policy.ToolLabels[tool])) {
+			if !slices.Contains(detect.ToolLabelNames, label) {
+				problems = append(problems, fmt.Sprintf("TOOL_LABELS gives %s the label %q, which no build knows. The labels are %s.", tool, label, strings.Join(detect.ToolLabelNames, ", ")))
+			}
+		}
+	}
 	if policy.StripInjection {
 		problems = append(problems, "STRIP_INJECTION is on, but this build does not detect injected instructions. It removes nothing.")
 	}
@@ -267,11 +282,7 @@ func unreadablePatterns(policy detect.Policy) []string {
 	return nil
 }
 
-func printReport(w io.Writer, policy detect.Policy, results []testResult, problems []string, fromControlPlane bool) {
-	source := "your environment settings"
-	if fromControlPlane {
-		source = "the policy from your control plane"
-	}
+func printReport(w io.Writer, policy detect.Policy, results []testResult, problems []string, source string, fromControlPlane bool) {
 	fmt.Fprintf(w, "Trying fake bad calls against %s.\nNothing is sent to your model provider.\n\n", source)
 
 	count := map[outcome]int{}

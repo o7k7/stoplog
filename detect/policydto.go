@@ -19,6 +19,7 @@ type PolicyDTO struct {
 	QuarantinedTools []string            `json:"quarantined_tools"`
 	ArgPatterns      []ArgPatternDTO     `json:"arg_patterns,omitempty"`
 	ShellTools       []string            `json:"shell_tools,omitempty"`
+	ToolLabels       map[string][]string `json:"tool_labels,omitempty"`
 }
 
 // ArgPatternDTO is the JSON-serializable form of ArgPattern. Pattern is the
@@ -41,12 +42,8 @@ func (p Policy) ToDTO() PolicyDTO {
 		StripInjection:   p.StripInjection,
 		QuarantinedTools: setToSlice(p.QuarantinedTools),
 		ShellTools:       setToSlice(p.ShellTools),
-	}
-	if len(p.RoleGrants) > 0 {
-		dto.RoleGrants = make(map[string][]string, len(p.RoleGrants))
-		for role, tools := range p.RoleGrants {
-			dto.RoleGrants[role] = setToSlice(tools)
-		}
+		RoleGrants:       setsToSlices(p.RoleGrants),
+		ToolLabels:       setsToSlices(p.ToolLabels),
 	}
 	if len(p.ArgPatterns) > 0 {
 		dto.ArgPatterns = make([]ArgPatternDTO, len(p.ArgPatterns))
@@ -72,12 +69,8 @@ func (dto PolicyDTO) ToPolicy() Policy {
 		StripInjection:   dto.StripInjection,
 		QuarantinedTools: sliceToSet(dto.QuarantinedTools),
 		ShellTools:       sliceToSet(dto.ShellTools),
-	}
-	if len(dto.RoleGrants) > 0 {
-		p.RoleGrants = make(map[string]map[string]struct{}, len(dto.RoleGrants))
-		for role, tools := range dto.RoleGrants {
-			p.RoleGrants[role] = sliceToSet(tools)
-		}
+		RoleGrants:       slicesToSets(dto.RoleGrants),
+		ToolLabels:       slicesToSets(dto.ToolLabels),
 	}
 	for _, ap := range dto.ArgPatterns {
 		if ap.Pattern == "" || ap.Type == "" {
@@ -118,4 +111,26 @@ func sliceToSet(vals []string) map[string]struct{} {
 		}
 	}
 	return set
+}
+
+func setsToSlices(sets map[string]map[string]struct{}) map[string][]string {
+	if len(sets) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(sets))
+	for name, set := range sets {
+		out[name] = setToSlice(set)
+	}
+	return out
+}
+
+func slicesToSets(lists map[string][]string) map[string]map[string]struct{} {
+	if len(lists) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]struct{}, len(lists))
+	for name, list := range lists {
+		out[name] = sliceToSet(list)
+	}
+	return out
 }

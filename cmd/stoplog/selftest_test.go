@@ -19,7 +19,7 @@ import (
 var everySetting = []string{
 	"TOOL_ALLOWLIST", "ALLOWED_DOMAINS", "TOKEN_BUDGET", "LOOP_THRESHOLD", "MAX_FANOUT",
 	"AGENT_ROLE_GRANTS", "FAIL_CLOSED_TYPES", "STRIP_INJECTION", "CUSTOM_ARG_PATTERNS",
-	"SHELL_TOOLS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
+	"SHELL_TOOLS", "TOOL_LABELS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
 }
 
 const everyBlock = "unauthorized_tool,shell_metacharacters,path_traversal,suspicious_url," +
@@ -93,6 +93,8 @@ func TestSelfTest_SettingsThatDoNotHold(t *testing.T) {
 		"blocking a disabled limit": {map[string]string{"FAIL_CLOSED_TYPES": "token_budget_exceeded", "TOKEN_BUDGET": "0"}, "TOKEN_BUDGET is 0"},
 		"loop limit out of reach":   {map[string]string{"LOOP_THRESHOLD": "50"}, "LOOP_THRESHOLD is 50, but only the last 20 calls are counted"},
 		"roles":                     {map[string]string{"AGENT_ROLE_GRANTS": "worker:read_file"}, "AGENT_ROLE_GRANTS"},
+		"labels":                    {map[string]string{"TOOL_LABELS": "send_email:sends"}, "no check in this build uses labels"},
+		"misspelled label":          {map[string]string{"TOOL_LABELS": "send_email:sends,send"}, `send_email the label "send"`},
 		"strip injection":           {map[string]string{"STRIP_INJECTION": "true"}, "STRIP_INJECTION"},
 		"broken pattern":            {map[string]string{"CUSTOM_ARG_PATTERNS": "ok:high:abc;broken:high:("}, "1 of 2 entries"},
 		"everything blocked": {map[string]string{
@@ -142,6 +144,28 @@ func TestSelfTest_UsesControlPlanePolicy(t *testing.T) {
 	wantLine(t, out, "BLOCKED", "unauthorized_tool")
 	if n := posts.Load(); n != 0 {
 		t.Errorf("%d made-up events were sent to the control plane", n)
+	}
+}
+
+// A control plane without a saved policy is a normal new install: the proxy
+// runs on the environment settings then, and so does the test. Any other 404
+// means the address is wrong.
+func TestSelfTest_ControlPlaneWithoutAPolicy(t *testing.T) {
+	for body, wantCode := range map[string]int{"no policy set": 0, "404 page not found": 1} {
+		t.Run(body, func(t *testing.T) {
+			cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, body, http.StatusNotFound)
+			}))
+			defer cp.Close()
+			code, out := runTest(t, map[string]string{"CONTROLPLANE_URL": cp.URL, "TOOL_ALLOWLIST": "search", "FAIL_CLOSED_TYPES": "unauthorized_tool"})
+			if code != wantCode {
+				t.Errorf("exit code %d, want %d\n%s", code, wantCode, out)
+			}
+			wantLine(t, out, "BLOCKED", "unauthorized_tool")
+			if told := strings.Contains(out, "no policy saved yet"); told != (wantCode == 0) {
+				t.Errorf("says no policy is saved: %v\n%s", told, out)
+			}
+		})
 	}
 }
 
