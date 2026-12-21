@@ -7,6 +7,7 @@ import (
 
 func TestToolLabels_LoadAndRoundTrip(t *testing.T) {
 	t.Setenv("TOOL_LABELS", " fetch_page:outside ; gmail:outside, private,sends;broken;:sends")
+	t.Setenv("ALLOWED_AFTER_OUTSIDE", "reply_email, save_draft")
 	p := LoadPolicy()
 
 	raw, err := json.Marshal(p.ToDTO())
@@ -27,6 +28,9 @@ func TestToolLabels_LoadAndRoundTrip(t *testing.T) {
 				t.Errorf("%s: gmail lost the label %s", name, l)
 			}
 		}
+		if _, ok := policy.AllowedAfterOutside["save_draft"]; !ok || len(policy.AllowedAfterOutside) != 2 {
+			t.Errorf("%s: allowed after outside content: %v", name, policy.AllowedAfterOutside)
+		}
 		if policy.HasLabel("gmail", LabelChanges) || policy.HasLabel("fetch_page", LabelSends) || policy.HasLabel("send_email", LabelSends) {
 			t.Errorf("%s: a label nobody declared", name)
 		}
@@ -44,7 +48,9 @@ func TestToolLabels_LeftOutWhenUnset(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := fields["tool_labels"]; ok {
-		t.Errorf("tool_labels in %s", raw)
+	for _, name := range []string{"tool_labels", "allowed_after_outside"} {
+		if _, ok := fields[name]; ok {
+			t.Errorf("%s in %s", name, raw)
+		}
 	}
 }

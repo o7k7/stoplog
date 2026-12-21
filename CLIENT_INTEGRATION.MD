@@ -148,6 +148,7 @@ Set on the sidecar process:
 | `ALLOWED_DOMAINS` | `api.example.com,internal.svc` | Domains tool-output URLs are allowed to reference. Unset = only raw-IP hosts are flagged. |
 | `AGENT_ROLE_GRANTS` | `supervisor:read_file,http_post;worker:read_file` | Per-role tool grants, checked against `X-Stoplog-Agent-Role`. Pro build only: the free build ignores it. |
 | `TOOL_LABELS` | `fetch_page:outside;read_crm:private;send_email:sends` | What your tools do: `outside` reads content other people wrote, `private` reads secrets or private data, `changes` writes, deletes, runs or pays, `sends` can send data out. A tool can have several, separated by commas. Pro build only: the free build ignores it. |
+| `ALLOWED_AFTER_OUTSIDE` | `reply_email,save_draft` | Exceptions to `action_after_outside_content`: once a session has used a tool labelled `outside`, a call to a tool labelled `changes` or `sends` is reported, and with that type in `FAIL_CLOSED_TYPES` it is blocked before the agent gets it. Tools listed here stay usable. Pro build only: the free build ignores it. |
 | `TOKEN_BUDGET` | integer, default `100000` | Per-session prompt+completion token ceiling. `0` disables. |
 | `LOOP_THRESHOLD` | integer, default `4` | Repeats of the same (tool, args) hash before flagging a recursive loop. `0` disables. |
 | `MAX_FANOUT` | integer, default `10` | Max sub-agents a session may spawn (via `X-Stoplog-Parent-Session`). `0` disables. |

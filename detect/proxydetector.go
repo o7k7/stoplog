@@ -51,10 +51,7 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 	policy := p.policy.Get()
 	sessionID := sessionIDFromRequest(req)
 	parent := parentSessionIDFromRequest(req)
-	role, _ := req.Context().Value(proxy.CtxRole).(string)
-	if role == "" {
-		role = req.Header.Get("X-Stoplog-Agent-Role")
-	}
+	role := roleFromRequest(req)
 
 	var findings []Finding
 
@@ -211,7 +208,8 @@ func (p *ProxyDetector) DetectionSkipped(req *http.Request, stage string, size i
 // assembled into that same shape (proxy/gate.go).
 //
 // Deliberately scoped to checks that are pure functions of (tc, policy) —
-// quarantine enforcement, allowlist, argument scanning. Two things are
+// quarantine enforcement, allowlist, argument scanning — and to what a
+// Tier2ResponseDetector can tell without counting anything. Two things are
 // deliberately left out:
 //
 //   - Anything stateful (loop, fan-out, chain tracking, handoff/RecordUse):
@@ -240,6 +238,15 @@ func (p *ProxyDetector) Inspect(ctx context.Context, req *http.Request, body []b
 			findings = append(findings, f)
 		}
 		findings = append(findings, p.detector.CheckToolAbuseStateless(tc, policy)...)
+	}
+	if t, ok := p.tier2.(Tier2ResponseDetector); ok {
+		findings = append(findings, t.CheckResponse(CheckContext{
+			SessionID:       sessionID,
+			ParentSessionID: parentSessionIDFromRequest(req),
+			Role:            roleFromRequest(req),
+			Policy:          policy,
+			Provider:        p.provider,
+		}, calls)...)
 	}
 
 	blocked := false
@@ -310,4 +317,13 @@ func parentSessionIDFromRequest(r *http.Request) string {
 		return s
 	}
 	return r.Header.Get("X-Stoplog-Parent-Session")
+}
+
+// roleFromRequest reads the role an agent framework declares for the agent
+// making the request.
+func roleFromRequest(r *http.Request) string {
+	if s, _ := r.Context().Value(proxy.CtxRole).(string); s != "" {
+		return s
+	}
+	return r.Header.Get("X-Stoplog-Agent-Role")
 }
