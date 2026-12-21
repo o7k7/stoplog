@@ -3,12 +3,39 @@ package detect
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
 )
 
 const policyPollInterval = 30 * time.Second
+
+var policyClient = &http.Client{Timeout: 5 * time.Second}
+
+// FetchPolicy reads the tenant's policy from the control plane once.
+func FetchPolicy(ctx context.Context, endpoint, apiKey string) (Policy, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/v1/policy", nil)
+	if err != nil {
+		return Policy{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	resp, err := policyClient.Do(req)
+	if err != nil {
+		return Policy{}, fmt.Errorf("fetch failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Policy{}, fmt.Errorf("unexpected status %d", resp.StatusCode)
+	}
+
+	var dto PolicyDTO
+	if err := json.NewDecoder(resp.Body).Decode(&dto); err != nil {
+		return Policy{}, fmt.Errorf("decode failed: %w", err)
+	}
+	return dto.ToPolicy(), nil
+}
 
 // PollPolicy periodically fetches the tenant's policy from the control
 // plane and swaps it into store. It's a fire-and-forget background
@@ -21,32 +48,13 @@ func PollPolicy(ctx context.Context, store *PolicyStore, endpoint, apiKey string
 	if endpoint == "" {
 		return
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
-
 	fetch := func() {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/v1/policy", nil)
+		policy, err := FetchPolicy(ctx, endpoint, apiKey)
 		if err != nil {
+			log.Printf("policy poll: %v", err)
 			return
 		}
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-
-		resp, err := client.Do(req)
-		if err != nil {
-			log.Printf("policy poll: fetch failed: %v", err)
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			log.Printf("policy poll: unexpected status %d", resp.StatusCode)
-			return
-		}
-
-		var dto PolicyDTO
-		if err := json.NewDecoder(resp.Body).Decode(&dto); err != nil {
-			log.Printf("policy poll: decode failed: %v", err)
-			return
-		}
-		store.Set(dto.ToPolicy())
+		store.Set(policy)
 	}
 
 	fetch()

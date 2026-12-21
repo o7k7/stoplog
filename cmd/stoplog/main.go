@@ -24,6 +24,7 @@ checks every tool call against a policy, and forwards the traffic.
 
 Usage:
   stoplog            start the proxy
+  stoplog test       try fake bad calls against your settings and show what is blocked
   stoplog version    print the version
   stoplog help       print this text
 
@@ -55,6 +56,8 @@ func main() {
 		case "version", "--version", "-v":
 			fmt.Println("stoplog", buildVersion())
 			return
+		case "test":
+			os.Exit(testCommand(os.Stdout))
 		case "help", "--help", "-h":
 			fmt.Print(usage)
 			return

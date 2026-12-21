@@ -93,6 +93,24 @@ client = anthropic.Anthropic(base_url="http://localhost:8888", api_key="your-key
 
 That's it. No code changes to your agent. Every provider that speaks OpenAI or Anthropic wire format works.
 
+**Check that your limits hold**
+
+```bash
+TOOL_ALLOWLIST=read_file FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal stoplog test
+```
+
+`stoplog test` reads the same settings as the proxy, tries fake bad calls against them, and shows which are blocked, which are only logged, and which checks are off:
+
+```
+  ok       normal tool call
+  BLOCKED  tool that is not on the allowlist     unauthorized_tool
+  LOGGED   shell command hidden in an argument   shell_metacharacters
+  BLOCKED  path to a system file                 path_traversal
+  ...
+```
+
+It also names settings that do nothing, such as a misspelled type in `FAIL_CLOSED_TYPES`. It needs no API key, sends nothing to your provider, and writes nothing to `EVENTS_FILE` or the control plane. If `CONTROLPLANE_URL` is set, it tests the policy stored there. The exit code is 0 when every setting does what it says, 1 when one doesn't, and 2 when the test could not run, so it can run in CI.
+
 ---
 
 ## Configuration
