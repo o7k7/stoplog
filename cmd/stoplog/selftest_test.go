@@ -19,7 +19,7 @@ import (
 var everySetting = []string{
 	"TOOL_ALLOWLIST", "ALLOWED_DOMAINS", "TOKEN_BUDGET", "LOOP_THRESHOLD", "MAX_FANOUT",
 	"AGENT_ROLE_GRANTS", "FAIL_CLOSED_TYPES", "STRIP_INJECTION", "CUSTOM_ARG_PATTERNS",
-	"SHELL_TOOLS", "TOOL_LABELS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
+	"SHELL_TOOLS", "TOOL_LABELS", "ALLOWED_AFTER_OUTSIDE", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
 }
 
 const everyBlock = "unauthorized_tool,shell_metacharacters,path_traversal,suspicious_url," +
@@ -95,6 +95,7 @@ func TestSelfTest_SettingsThatDoNotHold(t *testing.T) {
 		"roles":                     {map[string]string{"AGENT_ROLE_GRANTS": "worker:read_file"}, "AGENT_ROLE_GRANTS"},
 		"labels":                    {map[string]string{"TOOL_LABELS": "send_email:sends"}, "no check in this build uses labels"},
 		"misspelled label":          {map[string]string{"TOOL_LABELS": "send_email:sends,send"}, `send_email the label "send"`},
+		"exceptions":                {map[string]string{"ALLOWED_AFTER_OUTSIDE": "reply_email"}, "ALLOWED_AFTER_OUTSIDE"},
 		"strip injection":           {map[string]string{"STRIP_INJECTION": "true"}, "STRIP_INJECTION"},
 		"broken pattern":            {map[string]string{"CUSTOM_ARG_PATTERNS": "ok:high:abc;broken:high:("}, "1 of 2 entries"},
 		"everything blocked": {map[string]string{

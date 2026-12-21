@@ -247,6 +247,9 @@ func settingProblems(policy detect.Policy, results []testResult) []string {
 			}
 		}
 	}
+	if len(policy.AllowedAfterOutside) > 0 {
+		problems = append(problems, "ALLOWED_AFTER_OUTSIDE is set, but this build has no check that it makes an exception to. It changes nothing.")
+	}
 	if policy.StripInjection {
 		problems = append(problems, "STRIP_INJECTION is on, but this build does not detect injected instructions. It removes nothing.")
 	}

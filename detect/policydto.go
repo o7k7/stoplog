@@ -20,6 +20,8 @@ type PolicyDTO struct {
 	ArgPatterns      []ArgPatternDTO     `json:"arg_patterns,omitempty"`
 	ShellTools       []string            `json:"shell_tools,omitempty"`
 	ToolLabels       map[string][]string `json:"tool_labels,omitempty"`
+
+	AllowedAfterOutside []string `json:"allowed_after_outside,omitempty"`
 }
 
 // ArgPatternDTO is the JSON-serializable form of ArgPattern. Pattern is the
@@ -44,6 +46,8 @@ func (p Policy) ToDTO() PolicyDTO {
 		ShellTools:       setToSlice(p.ShellTools),
 		RoleGrants:       setsToSlices(p.RoleGrants),
 		ToolLabels:       setsToSlices(p.ToolLabels),
+
+		AllowedAfterOutside: setToSlice(p.AllowedAfterOutside),
 	}
 	if len(p.ArgPatterns) > 0 {
 		dto.ArgPatterns = make([]ArgPatternDTO, len(p.ArgPatterns))
@@ -71,6 +75,8 @@ func (dto PolicyDTO) ToPolicy() Policy {
 		ShellTools:       sliceToSet(dto.ShellTools),
 		RoleGrants:       slicesToSets(dto.RoleGrants),
 		ToolLabels:       slicesToSets(dto.ToolLabels),
+
+		AllowedAfterOutside: sliceToSet(dto.AllowedAfterOutside),
 	}
 	for _, ap := range dto.ArgPatterns {
 		if ap.Pattern == "" || ap.Type == "" {

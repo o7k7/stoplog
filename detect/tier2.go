@@ -35,3 +35,17 @@ type CheckContext struct {
 type Tier2Detector interface {
 	CheckRequest(ctx CheckContext, results []transport.ToolResult, calls []transport.ToolCall) (findings []Finding, rewrittenBody []byte)
 }
+
+// Tier2ResponseDetector is an optional addition to Tier2Detector.
+// CheckRequest sees a tool call once it is part of the history, which is
+// after the agent ran it. A Tier2Detector that also has CheckResponse is
+// handed the calls in the model's answer, before the agent gets them, so a
+// finding that is set to block stops the call itself.
+//
+// It may look up what CheckRequest remembered about the session, but must
+// not count or record these calls: one that is let through comes back in
+// the history and reaches CheckRequest then. ctx has no Body and no
+// UserText here.
+type Tier2ResponseDetector interface {
+	CheckResponse(ctx CheckContext, calls []transport.ToolCall) []Finding
+}

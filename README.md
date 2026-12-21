@@ -142,6 +142,9 @@ SHELL_TOOLS=bash,run_job
 #   changes = writes, deletes, runs or pays       sends   = can send data out
 TOOL_LABELS=fetch_page:outside;read_crm:private;send_email:sends
 
+# Tools that may still change or send things after the agent has read outside content  (needs the Pro build, the free one ignores it)
+ALLOWED_AFTER_OUTSIDE=reply_email
+
 # Custom argument patterns  (type:severity:regex, semicolon-separated)
 CUSTOM_ARG_PATTERNS=ssn_leak:high:\d{3}-\d{2}-\d{4};api_key:critical:sk-[a-zA-Z0-9]{20,}
 

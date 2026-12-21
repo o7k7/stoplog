@@ -57,6 +57,11 @@ type Policy struct {
 	// ToolLabels maps a tool to the labels that say what it does (see
 	// labels.go). Checks that use labels don't cover a tool without any.
 	ToolLabels map[string]map[string]struct{}
+	// AllowedAfterOutside names tools that may still be used after a
+	// session has read outside content, although their labels say they
+	// change something or send data out (an agent that reads an email and
+	// answers it needs its reply tool).
+	AllowedAfterOutside map[string]struct{}
 }
 
 // RunsCommands reports whether a tool executes shell commands: by the
@@ -222,6 +227,8 @@ const (
 // leave it empty to go by tool names (see Policy.RunsCommands).
 // TOOL_LABELS says what tools do, as "tool:label,label;tool:label" (e.g.
 // "fetch_page:outside;send_email:sends"); see labels.go for the labels.
+// ALLOWED_AFTER_OUTSIDE is a comma-separated list of tools that stay usable
+// after the session has read outside content.
 func LoadPolicy() Policy {
 	return Policy{
 		AllowedTools:    toSet(os.Getenv("TOOL_ALLOWLIST")),
@@ -235,6 +242,8 @@ func LoadPolicy() Policy {
 		ArgPatterns:     parseArgPatterns(os.Getenv("CUSTOM_ARG_PATTERNS")),
 		ShellTools:      toSet(os.Getenv("SHELL_TOOLS")),
 		ToolLabels:      toNamedSets(os.Getenv("TOOL_LABELS")),
+
+		AllowedAfterOutside: toSet(os.Getenv("ALLOWED_AFTER_OUTSIDE")),
 	}
 }
 
