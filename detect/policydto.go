@@ -21,7 +21,16 @@ type PolicyDTO struct {
 	ShellTools       []string            `json:"shell_tools,omitempty"`
 	ToolLabels       map[string][]string `json:"tool_labels,omitempty"`
 
-	AllowedAfterOutside []string `json:"allowed_after_outside,omitempty"`
+	AllowedAfterOutside []string       `json:"allowed_after_outside,omitempty"`
+	CallLimits          []CallLimitDTO `json:"call_limits,omitempty"`
+}
+
+// CallLimitDTO is the JSON form of CallLimit. Exactly one of Tool and Label
+// is set; Tool may be "*" for every tool.
+type CallLimitDTO struct {
+	Tool  string `json:"tool,omitempty"`
+	Label string `json:"label,omitempty"`
+	Max   int    `json:"max"`
 }
 
 // ArgPatternDTO is the JSON-serializable form of ArgPattern. Pattern is the
@@ -48,6 +57,9 @@ func (p Policy) ToDTO() PolicyDTO {
 		ToolLabels:       setsToSlices(p.ToolLabels),
 
 		AllowedAfterOutside: setToSlice(p.AllowedAfterOutside),
+	}
+	for _, l := range p.CallLimits {
+		dto.CallLimits = append(dto.CallLimits, CallLimitDTO(l))
 	}
 	if len(p.ArgPatterns) > 0 {
 		dto.ArgPatterns = make([]ArgPatternDTO, len(p.ArgPatterns))
@@ -78,6 +90,15 @@ func (dto PolicyDTO) ToPolicy() Policy {
 
 		AllowedAfterOutside: sliceToSet(dto.AllowedAfterOutside),
 	}
+	// An entry that names no target, or both kinds, or allows no call, is
+	// skipped, as ParseCallLimits skips it.
+	for _, l := range dto.CallLimits {
+		if l.Max < 1 || (l.Tool == "") == (l.Label == "") {
+			continue
+		}
+		p.CallLimits = append(p.CallLimits, CallLimit(l))
+	}
+	p.CallLimits = uniqueCallLimits(p.CallLimits)
 	for _, ap := range dto.ArgPatterns {
 		if ap.Pattern == "" || ap.Type == "" {
 			continue

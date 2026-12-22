@@ -108,6 +108,7 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 
 			if first {
 				counted := p.cost.CheckLoop(sessionID, tc, policy.LoopThreshold)
+				counted = append(counted, p.cost.CountCall(sessionID, tc, policy)...)
 				p.memo.Remember(sessionID, key, counted)
 				findings = append(findings, counted...)
 			} else {
@@ -215,7 +216,12 @@ func (p *ProxyDetector) DetectionSkipped(req *http.Request, stage string, size i
 //   - Anything stateful (loop, fan-out, chain tracking, handoff/RecordUse):
 //     this same tool call gets checked again via Detect once the agent
 //     echoes it back as history, and running a stateful check twice for
-//     one logical call would double-count it.
+//     one logical call would double-count it. Call limits are the one
+//     stateful check that is read here, and only read: when going over a
+//     limit blocks, the calls in this answer are compared with what Detect
+//     has counted so far, so the call that would go over never reaches
+//     the agent. Counting stays in Detect. When the limit only logs,
+//     nothing is reported here; Detect reports the call once it is echoed.
 //   - CheckRoleGrant: privilege_escalation is one of the finding types the
 //     control plane's shadow-pipeline correlation counts toward
 //     quarantine (internal/controlplane/correlation.go). Reporting it from
@@ -238,6 +244,9 @@ func (p *ProxyDetector) Inspect(ctx context.Context, req *http.Request, body []b
 			findings = append(findings, f)
 		}
 		findings = append(findings, p.detector.CheckToolAbuseStateless(tc, policy)...)
+	}
+	if isBlocking(policy, CallLimitExceeded) {
+		findings = append(findings, p.cost.CallsOverLimit(sessionID, calls, policy)...)
 	}
 	if t, ok := p.tier2.(Tier2ResponseDetector); ok {
 		findings = append(findings, t.CheckResponse(CheckContext{

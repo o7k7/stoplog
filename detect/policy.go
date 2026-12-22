@@ -62,6 +62,9 @@ type Policy struct {
 	// change something or send data out (an agent that reads an email and
 	// answers it needs its reply tool).
 	AllowedAfterOutside map[string]struct{}
+	// CallLimits cap how many calls a session may make to a tool, to the
+	// tools with a label, or to tools altogether (see calllimit.go).
+	CallLimits []CallLimit
 }
 
 // RunsCommands reports whether a tool executes shell commands: by the
@@ -229,6 +232,9 @@ const (
 // "fetch_page:outside;send_email:sends"); see labels.go for the labels.
 // ALLOWED_AFTER_OUTSIDE is a comma-separated list of tools that stay usable
 // after the session has read outside content.
+// CALL_LIMITS caps the calls a session may make, as "target:max" entries
+// where a target is a tool, "@" and a label, or "*" for every tool (e.g.
+// "send_email:5;@changes:20;*:200").
 func LoadPolicy() Policy {
 	return Policy{
 		AllowedTools:    toSet(os.Getenv("TOOL_ALLOWLIST")),
@@ -244,6 +250,7 @@ func LoadPolicy() Policy {
 		ToolLabels:      toNamedSets(os.Getenv("TOOL_LABELS")),
 
 		AllowedAfterOutside: toSet(os.Getenv("ALLOWED_AFTER_OUTSIDE")),
+		CallLimits:          ParseCallLimits(os.Getenv("CALL_LIMITS")),
 	}
 }
 
