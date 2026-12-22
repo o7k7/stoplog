@@ -75,6 +75,48 @@ func openFileLog(dir string, retentionDays int) (*fileLog, uint64, error) {
 	return l, seq, nil
 }
 
+// loadNewest reads the newest keep entries back from the files in dir,
+// oldest first, so that what was recorded before a restart can still be
+// looked at afterwards. A line that is not an entry is skipped: Verify is
+// what reports those.
+func loadNewest(dir string, keep int) []Entry {
+	names, err := fileNames(dir)
+	if err != nil {
+		return nil
+	}
+	var out []Entry
+	for i := len(names) - 1; i >= 0 && len(out) < keep; i-- {
+		out = append(newestInFile(filepath.Join(dir, names[i]), keep-len(out)), out...)
+	}
+	return out
+}
+
+// newestInFile returns the last n entries of one file, oldest first. It
+// reads the file from the start and holds on to n entries at most.
+func newestInFile(path string, n int) []Entry {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	ring, start := make([]Entry, 0, n), 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), maxLine)
+	for sc.Scan() {
+		var e Entry
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.Seq == 0 {
+			continue
+		}
+		if len(ring) < n {
+			ring = append(ring, e)
+			continue
+		}
+		ring[start] = e
+		start = (start + 1) % n
+	}
+	return append(ring[start:], ring[:start]...)
+}
+
 // append writes e as the next line and returns the hash it was chained to.
 // A failure is logged and the entry stays in memory only.
 func (l *fileLog) append(e *Entry) string {

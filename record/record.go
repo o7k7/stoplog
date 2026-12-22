@@ -6,7 +6,8 @@
 //
 // The record is always kept in memory, newest entries only. With a
 // directory configured it is also appended to files there, one per day,
-// one JSON object per line. Each line carries the hash of the line before
+// one JSON object per line, and the newest entries are read back from
+// them at the start. Each line carries the hash of the line before
 // it, so a changed or removed line can be found afterwards (see Verify).
 //
 // It knows nothing about detection: the detect package builds the entries.
@@ -148,6 +149,7 @@ func New(cfg Config) (*Recorder, error) {
 			return nil, err
 		}
 		r.files, r.seq = files, seq
+		r.ring = append(r.ring, loadNewest(cfg.Dir, keep)...)
 	}
 	go r.run()
 	return r, nil

@@ -21,7 +21,7 @@ test:
 	go test ./...
 
 fmt:
-	gofmt -l -w cmd detect proxy record telemetry transport
+	gofmt -l -w cmd console detect proxy record telemetry transport
 
 vet:
 	go vet ./...
