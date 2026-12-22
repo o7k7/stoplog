@@ -19,12 +19,15 @@ git clone https://github.com/o7k7/stoplog && cd stoplog
 
 Three scenes of an agent going wrong, each run with and without Stoplog. It needs Docker and no API key: the model is a script and the tools only pretend.
 
-```
-                                        without Stoplog     with Stoplog
-  A loop that never ends                25 calls            4 calls
-  The same email, sent again and again  25 emails           5 emails
-  A web page with hidden instructions   secrets posted      nothing posted
-```
+![The demo running in a terminal: each of the three scenes first without Stoplog, then with it](demo/demo.gif)
+
+How the three scenes end:
+
+| Scene | Without Stoplog | With Stoplog |
+|---|---|---|
+| A loop that never ends | 25 calls | 4 calls |
+| The same email, sent again and again | 25 emails | 5 emails |
+| A web page with hidden instructions | secrets posted | nothing posted |
 
 The agent is the same in both columns. Only the address it talks to differs. [What the demo shows and how it is built](demo/README.md).
 
