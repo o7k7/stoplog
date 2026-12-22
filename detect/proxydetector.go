@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/o7k7/stoplog/proxy"
+	"github.com/o7k7/stoplog/record"
 	"github.com/o7k7/stoplog/transport"
 )
 
@@ -27,6 +28,13 @@ type ProxyDetector struct {
 	policy   *PolicyStore
 	provider transport.Provider
 	reporter Reporter
+
+	// The record of what the agent did (see actionrecord.go). answered
+	// remembers which tool calls were recorded from a model's answer, so
+	// that seeing them again in the history doesn't record them twice.
+	recorder     ActionRecorder
+	recordValues bool
+	answered     *CallMemo
 }
 
 // tier2 may be nil, in which case the sidecar runs tier1 checks only —
@@ -44,6 +52,8 @@ func NewProxyDetector(policy *PolicyStore, provider transport.Provider, cost *Co
 		policy:   policy,
 		provider: provider,
 		reporter: reporter,
+		recorder: noRecord{},
+		answered: NewCallMemo(),
 	}
 }
 
@@ -69,6 +79,15 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 
 	if parent != "" {
 		findings = append(findings, p.cost.CheckFanout(parent, sessionID, policy.MaxFanout)...)
+	}
+
+	// Findings that are new with this request and not part of a tool
+	// call's own entry in the record: they get an entry each.
+	var loose []Finding
+	for _, f := range findings {
+		if !f.Replayed {
+			loose = append(loose, f)
+		}
 	}
 
 	var rewritten []byte
@@ -111,6 +130,16 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 				counted = append(counted, p.cost.CountCall(sessionID, tc, policy)...)
 				p.memo.Remember(sessionID, key, counted)
 				findings = append(findings, counted...)
+
+				// A call recorded from the model's answer has its entry
+				// already; what counting found out about it since is
+				// added. A call never seen in an answer is recorded here.
+				if p.answered.FirstSight(sessionID, recordKey(tc)) {
+					all := append(append([]Finding(nil), pure...), counted...)
+					p.recorder.Add(p.callEntry(req, sessionID, tc, record.SourceHistory, all, false))
+				} else {
+					loose = append(loose, counted...)
+				}
 			} else {
 				findings = append(findings, p.memo.Recall(sessionID, key)...)
 			}
@@ -131,6 +160,11 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 			}, hist.Results(), calls)
 			findings = append(findings, tier2Findings...)
 			rewritten = rw
+			for _, f := range tier2Findings {
+				if !f.Replayed {
+					loose = append(loose, f)
+				}
+			}
 		}
 	}
 
@@ -150,6 +184,26 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 		if !f.Replayed || blocking {
 			relevant = append(relevant, f)
 		}
+	}
+
+	for _, f := range loose {
+		if blocked && isBlocking(policy, f.Type) {
+			continue // it is in the entry for the refused request, below
+		}
+		e := p.entry(req, sessionID, record.KindFinding, []Finding{f})
+		e.Tool = f.Tool
+		p.recorder.Add(e)
+	}
+	if blocked {
+		var why []Finding
+		for _, f := range findings {
+			if isBlocking(policy, f.Type) {
+				why = append(why, f)
+			}
+		}
+		e := p.entry(req, sessionID, record.KindRequestBlocked, why)
+		e.Decision = record.Blocked
+		p.recorder.Add(e)
 	}
 
 	p.reporter.Report(fresh)
@@ -264,6 +318,20 @@ func (p *ProxyDetector) Inspect(ctx context.Context, req *http.Request, body []b
 			blocked = true
 			break
 		}
+	}
+
+	// Every call in the answer goes into the record, with the findings
+	// about its tool. A blocked answer is refused as a whole, so none of
+	// its calls reaches the agent.
+	for _, tc := range calls {
+		var own []Finding
+		for _, f := range findings {
+			if f.Tool == tc.Name && tc.Name != "" {
+				own = append(own, f)
+			}
+		}
+		p.answered.FirstSight(sessionID, recordKey(tc))
+		p.recorder.Add(p.callEntry(req, sessionID, tc, record.SourceAnswer, own, blocked))
 	}
 
 	p.reporter.Report(findings)

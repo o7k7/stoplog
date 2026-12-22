@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+
+	"github.com/o7k7/stoplog/record"
 )
 
 // CostSink implements the sidecar proxy's Sink interface (structurally —
@@ -17,21 +19,44 @@ type CostSink struct {
 	cost     *CostTracker
 	policy   *PolicyStore
 	reporter Reporter
+	recorder ActionRecorder
 }
 
 func NewCostSink(cost *CostTracker, policy *PolicyStore, reporter Reporter) *CostSink {
 	if reporter == nil {
 		reporter = noopReporter{}
 	}
-	return &CostSink{cost: cost, policy: policy, reporter: reporter}
+	return &CostSink{cost: cost, policy: policy, reporter: reporter, recorder: noRecord{}}
 }
 
 func (s *CostSink) Capture(req *http.Request, body []byte) {
 	u, ok := extractUsage(body)
+	sessionID := sessionIDFromRequest(req)
+	// Every answer of the model is one entry in the record, with its
+	// token counts when the provider sent them (a stream only does when
+	// asked to).
+	if ok || isModelCall(req) {
+		e := record.Entry{
+			Kind:    record.KindModelCall,
+			Session: sessionID,
+			Parent:  parentSessionIDFromRequest(req),
+			Role:    roleFromRequest(req),
+			Model:   extractModel(body),
+		}
+		if ok {
+			e.Tokens = &record.Tokens{
+				Input:      u.PromptTokens + u.InputTokens,
+				Output:     u.CompletionTokens + u.OutputTokens,
+				CacheRead:  u.CacheReadTokens,
+				CacheWrite: u.CacheCreationTokens,
+				Total:      u.total(),
+			}
+		}
+		s.recorder.Add(e)
+	}
 	if !ok {
 		return
 	}
-	sessionID := sessionIDFromRequest(req)
 	findings := s.cost.CheckTokenUsage(sessionID, u.total(), s.policy.Get().TokenBudget)
 	logFindings(findings)
 	s.reporter.Report(findings)

@@ -1,0 +1,89 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+
+	"github.com/o7k7/stoplog/record"
+)
+
+// defaultRetentionDays is how long record files are kept unless
+// RECORD_RETENTION_DAYS says otherwise. The record holds what agents did
+// for people, so it should not pile up for ever by default.
+const defaultRetentionDays = 30
+
+type recordConfig struct {
+	record.Config
+	// argumentValues records the start of each argument's value, masked,
+	// and not only its name and size.
+	argumentValues bool
+}
+
+// loadRecordConfig reads where the record is kept. RECORD_DIR is the
+// directory for its files; without it the record is kept in memory only.
+// RECORD_RETENTION_DAYS is how many days files are kept (0 keeps them
+// all). RECORD_ARGUMENTS=true also records argument values.
+func loadRecordConfig() recordConfig {
+	cfg := recordConfig{Config: record.Config{
+		Dir:           os.Getenv("RECORD_DIR"),
+		RetentionDays: defaultRetentionDays,
+	}}
+	if v, err := strconv.Atoi(os.Getenv("RECORD_RETENTION_DAYS")); err == nil && v >= 0 {
+		cfg.RetentionDays = v
+	}
+	cfg.argumentValues, _ = strconv.ParseBool(os.Getenv("RECORD_ARGUMENTS"))
+	return cfg
+}
+
+func (c recordConfig) describe() string {
+	what := "tool names, argument names and sizes"
+	if c.argumentValues {
+		what = "tool names and the start of each argument's value, masked"
+	}
+	if c.Dir == "" {
+		return fmt.Sprintf("recording agent actions in memory only (%s); set RECORD_DIR to keep them", what)
+	}
+	keep := fmt.Sprintf("files are deleted after %d days", c.RetentionDays)
+	if c.RetentionDays == 0 {
+		keep = "files are kept until you delete them"
+	}
+	return fmt.Sprintf("recording agent actions in %s (%s); %s", c.Dir, what, keep)
+}
+
+// verifyCommand checks the record in a directory, RECORD_DIR unless one is
+// given. It returns the exit code: 0 if the record holds together, 1 if it
+// doesn't, 2 if it could not be read.
+func verifyCommand(w io.Writer, args []string) int {
+	dir := os.Getenv("RECORD_DIR")
+	if len(args) > 0 {
+		dir = args[0]
+	}
+	if dir == "" {
+		fmt.Fprintln(w, "stoplog verify: set RECORD_DIR, or name the directory: stoplog verify <directory>")
+		return 2
+	}
+	check, err := record.Verify(dir)
+	if err != nil {
+		fmt.Fprintf(w, "stoplog verify could not read the record: %v\n", err)
+		return 2
+	}
+	if check.Problem != "" {
+		fmt.Fprintf(w, "The record in %s does NOT hold together.\n  %s\n  %d entries before that point are in order.\n", dir, check.Problem, check.Entries)
+		return 1
+	}
+	if check.Entries == 0 {
+		fmt.Fprintf(w, "The record in %s is empty.\n", dir)
+		return 0
+	}
+	const layout = "2 January 2006 15:04 MST"
+	files := "files"
+	if check.Files == 1 {
+		files = "file"
+	}
+	fmt.Fprintf(w, "The record in %s holds together: %d entries in %d %s, from %s to %s.\n",
+		dir, check.Entries, check.Files, files, check.First.UTC().Format(layout), check.Last.UTC().Format(layout))
+	fmt.Fprintln(w, "This shows that no line was changed or removed in between. It can't show whether the newest lines were cut off.")
+	return 0
+}
