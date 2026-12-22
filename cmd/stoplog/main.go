@@ -79,7 +79,8 @@ func main() {
 		log.Fatalf("invalid config: %v", err)
 	}
 
-	policy := detect.NewPolicyStore(detect.LoadPolicy())
+	envPolicy := detect.LoadPolicy()
+	policy := detect.NewPolicyStore(envPolicy)
 	provider := transport.DetectProvider(cfg.Upstream.Host)
 	cost := detect.NewCostTracker()
 	telemetryCfg := telemetry.LoadConfig()
@@ -113,6 +114,9 @@ func main() {
 
 	log.Printf("Stoplog %s listening on %s, forwarding to %s", buildVersion(), cfg.ListenAddr, cfg.Upstream)
 	log.Print(recordCfg.describe())
+	for _, problem := range mistypedLabels(envPolicy) {
+		log.Printf("warning: %s", problem)
+	}
 	startConsole(consoleAddr(), console.Handler(recorder, console.Info{
 		Version:        buildVersion(),
 		Listen:         cfg.ListenAddr,

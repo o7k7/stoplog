@@ -1,5 +1,7 @@
 package detect
 
+import "strings"
+
 // Labels say what a tool does, so that a check can be about "a tool that
 // sends data out" instead of a fixed list of names. A tool can have several.
 //
@@ -24,6 +26,25 @@ const (
 // ToolLabelNames lists every label a check knows. Any other name in
 // Policy.ToolLabels has no effect.
 var ToolLabelNames = []string{LabelOutside, LabelPrivate, LabelChanges, LabelSends}
+
+// ParseToolLabels reads a TOOL_LABELS value, "tool:label,label;tool:label".
+// An entry it can't read is left out; SplitToolLabels gives the entries one
+// by one, for telling the user which.
+func ParseToolLabels(raw string) map[string]map[string]struct{} {
+	return toNamedSets(raw)
+}
+
+// SplitToolLabels returns the non-empty entries of a TOOL_LABELS value,
+// readable or not.
+func SplitToolLabels(raw string) []string {
+	var entries []string
+	for e := range strings.SplitSeq(raw, ";") {
+		if e = strings.TrimSpace(e); e != "" {
+			entries = append(entries, e)
+		}
+	}
+	return entries
+}
 
 // HasLabel reports whether the policy gives tool this label.
 func (p Policy) HasLabel(tool, label string) bool {

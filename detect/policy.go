@@ -247,7 +247,7 @@ func LoadPolicy() Policy {
 		StripInjection:  boolEnv("STRIP_INJECTION", false),
 		ArgPatterns:     parseArgPatterns(os.Getenv("CUSTOM_ARG_PATTERNS")),
 		ShellTools:      toSet(os.Getenv("SHELL_TOOLS")),
-		ToolLabels:      toNamedSets(os.Getenv("TOOL_LABELS")),
+		ToolLabels:      ParseToolLabels(os.Getenv("TOOL_LABELS")),
 
 		AllowedAfterOutside: toSet(os.Getenv("ALLOWED_AFTER_OUTSIDE")),
 		CallLimits:          ParseCallLimits(os.Getenv("CALL_LIMITS")),
@@ -275,8 +275,8 @@ func toNamedSets(raw string) map[string]map[string]struct{} {
 	}
 	sets := make(map[string]map[string]struct{})
 	for entry := range strings.SplitSeq(raw, ";") {
-		name, values, ok := strings.Cut(strings.TrimSpace(entry), ":")
-		if !ok || name == "" {
+		name, values, ok := strings.Cut(entry, ":")
+		if name = strings.TrimSpace(name); !ok || name == "" {
 			continue
 		}
 		sets[name] = toSet(values)
