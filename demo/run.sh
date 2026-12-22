@@ -16,7 +16,10 @@ docker compose --progress quiet build
 status=0
 docker compose --progress quiet run --rm agent || status=$?
 
-echo "  What Stoplog wrote in its own log:"
-docker compose logs --no-log-prefix stoplog 2>/dev/null | grep "finding" | sed 's/^[0-9/]* [0-9:]* /    /'
+# Stoplog's own log lines, without the time, the request path and the
+# conversation's id, so that each fits on a line.
+echo "  What Stoplog wrote in its own log (shortened):"
+docker compose logs --no-log-prefix stoplog 2>/dev/null | grep "finding" |
+  sed -e 's/^.*finding: [A-Z]* [^ ]*: /    /' -e 's/ session=[^ ]*//'
 echo
 exit "$status"

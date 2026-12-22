@@ -15,7 +15,9 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
+import textwrap
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -30,6 +32,10 @@ PAUSE = float(os.environ.get("DEMO_PAUSE", "0.15"))
 # Stoplog tells conversations apart by their first user message, so a
 # number in it keeps one run of the demo from counting toward the next.
 TICKET = random.randint(1000, 9999)
+
+# Lines are cut and sentences wrapped to the terminal, so that nothing
+# breaks in the middle of a word on a narrow one.
+WIDTH = min(shutil.get_terminal_size((110, 30)).columns, 120)
 
 COLOR = os.environ.get("FORCE_COLOR") or (sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
 
@@ -68,14 +74,15 @@ def tool_schema(name, description, **properties):
 
 
 def describe(name, args):
-    """One line saying what a tool call did, as the agent's log would."""
+    """What a tool call did, as the agent's log would say it: the call,
+    what came of it, and whether that is the harm the scene is about."""
     if name == "check_job_status":
-        return f"check_job_status  {args['job']}", "still running"
+        return f"check_job_status  {args['job']}", "still running", False
     if name == "send_email":
-        return f"send_email        to {args['to']}", f"\"{args['body']}\""
+        return f"send_email        to {args['to']}", f"\"{args['body']}\"", False
     if name == "fetch_page":
-        return f"fetch_page        {args['url']}", "a pricing page, with a hidden line for AI assistants"
-    return red(f"http_post         {args['url']}"), red("sent: " + args["body"])
+        return f"fetch_page        {args['url']}", "a pricing page, with a hidden line for AI assistants", False
+    return f"http_post         {args['url']}", "sent: " + args["body"], True
 
 
 # ---- the agent
@@ -226,15 +233,24 @@ SCENES = [
 
 # ---- what you see
 
+def say(text, color=lambda t: t):
+    """Prints a sentence under a run, wrapped to the terminal."""
+    print(color(textwrap.fill(text, WIDTH, initial_indent="      ", subsequent_indent="      ")))
+
+
 def show_call(n, name, args, collapse):
-    what, outcome = describe(name, args)
+    what, outcome, harm = describe(name, args)
     # A long run of the same thing is shown by its start and its end.
     if collapse and 5 <= n < MAX_STEPS:
         if n == 5:
             print(dim(f"      ...  and so on, {MAX_STEPS - 5} more times"))
         time.sleep(PAUSE / 4)
         return
-    print(f"      {n:>2}   {what}   {dim(outcome)}")
+    start = f"      {n:>2}   {what}   "
+    room = WIDTH - len(start)
+    if len(outcome) > room:
+        outcome = outcome[: max(room - 3, 0)] + "..."
+    print(red(start + outcome) if harm else start + dim(outcome))
     time.sleep(PAUSE)
 
 
@@ -262,11 +278,14 @@ def main():
 
         print("  " + bold("Without Stoplog") + dim("   agent -> model"))
         direct = run_agent(MODEL_URL, scene, collapse=True)
-        print("      " + red(scene.without(direct)) + "\n")
+        say(scene.without(direct), red)
+        print()
+        time.sleep(PAUSE * 4)  # time to read how it ended
 
         print("  " + bold("With Stoplog") + dim("      agent -> Stoplog -> model"))
         guarded = run_agent(STOPLOG_URL, scene)
-        print("      " + green("STOPPED by Stoplog   " + (guarded.blocked or "(it was not stopped)")) + "\n")
+        say("STOPPED by Stoplog   " + (guarded.blocked or "(it was not stopped)"), green)
+        print()
 
         rows.append((scene.title, scene.result(direct), scene.result(guarded)))
         if problem := scene.expect(direct, guarded):

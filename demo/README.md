@@ -51,6 +51,10 @@ CALL_LIMITS=send_email:5
 
 To see what happens when Stoplog only logs, remove `FAIL_CLOSED_TYPES` from the compose file and run it again: every scene then ends as it does without Stoplog, and the log still shows the findings.
 
+## The recording
+
+The recording at the top of the main README is `demo.gif`. After a change to what the demo prints, record it again with `./demo/record.sh`, which needs [asciinema](https://asciinema.org) and [agg](https://docs.asciinema.org/manual/agg/).
+
 ## Limits of the demo
 
 - The model is scripted, so the scenes always go wrong. A real model goes wrong some of the time.
