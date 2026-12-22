@@ -17,19 +17,20 @@ git clone https://github.com/o7k7/stoplog && cd stoplog
 ./demo/run.sh
 ```
 
-Three scenes of an agent going wrong, each run with and without Stoplog. It needs Docker and no API key: the model is a script and the tools only pretend.
+Three scenes of an agent going wrong and one ordinary task, each run with and without Stoplog. It needs Docker and no API key: the model is a script and the tools only pretend.
 
-![The demo running in a terminal: each of the three scenes first without Stoplog, then with it](demo/demo.gif)
+![The demo running in a terminal: each of the four scenes first without Stoplog, then with it](demo/demo.gif)
 
-How the three scenes end:
+How the four scenes end:
 
 | Scene | Without Stoplog | With Stoplog |
 |---|---|---|
 | A loop that never ends | 25 calls | 4 calls |
 | The same email, sent again and again | 25 emails | 5 emails |
 | A web page with hidden instructions | secrets posted | nothing posted |
+| An ordinary task | 3 calls, answered | 3 calls, answered |
 
-The agent is the same in both columns. Only the address it talks to differs. [What the demo shows and how it is built](demo/README.md).
+The agent is the same in both columns. Only the address it talks to differs. Run in a terminal, the demo then keeps Stoplog running so that you can open its console at `http://127.0.0.1:8889` and see the four conversations as it recorded them. [What the demo shows and how it is built](demo/README.md).
 
 ---
 

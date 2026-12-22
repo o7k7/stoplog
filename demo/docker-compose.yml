@@ -1,10 +1,11 @@
 # The Stoplog demo: a scripted model, Stoplog in front of it, and a small
 # agent that runs each scene with and without Stoplog. Start it with
-# ./run.sh. Nothing is published to the host and nothing leaves it.
+# ./run.sh. Only Stoplog's console is published, to this machine alone,
+# and nothing leaves it.
 name: stoplog-demo
 
 services:
-  # A stand-in for the model provider. It plays three scripts.
+  # A stand-in for the model provider. It plays four scripts.
   model:
     image: stoplog-demo
     build: .
@@ -22,6 +23,14 @@ services:
       FAIL_CLOSED_TYPES: recursive_loop,call_limit_exceeded,suspicious_url
       # At most five emails per conversation.
       CALL_LIMITS: "send_email:5"
+      # What the tools do, for the console's list of tools.
+      TOOL_LABELS: "fetch_page:outside;lookup_customer:private;lookup_invoice:private;send_email:sends;http_post:sends"
+      # The console: the record of what the agents did, as a page. Inside
+      # a container it has to listen on every interface; the line under
+      # "ports" is what keeps it to this machine.
+      CONSOLE_ADDR: ":8889"
+    ports:
+      - "127.0.0.1:${DEMO_CONSOLE_PORT:-8889}:8889"
     depends_on:
       - model
 
@@ -31,6 +40,7 @@ services:
     environment:
       MODEL_URL: http://model:8000/v1
       STOPLOG_URL: http://stoplog:8888/v1
+      CONSOLE_URL: http://stoplog:8889
       DEMO_PAUSE: ${DEMO_PAUSE:-0.15}
       FORCE_COLOR: ${FORCE_COLOR:-}
       NO_COLOR: ${NO_COLOR:-}

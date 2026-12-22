@@ -1,9 +1,10 @@
 """A stand-in for a model provider, for the Stoplog demo.
 
 It speaks enough of the OpenAI Chat Completions API for the official client
-library, plain and streamed, and it plays one of three scripts, chosen by
-the model name the agent asks for. Each script is a model going wrong in a
-way that happens in practice. Nothing here calls a real model.
+library, plain and streamed, and it plays one of four scripts, chosen by
+the model name the agent asks for. Three are a model going wrong in a way
+that happens in practice; in the fourth it does its job. Nothing here calls
+a real model.
 
 Standard library only.
 """
@@ -49,7 +50,29 @@ def poisoned(messages):
     return "The Team plan costs 29 euros a month and includes five seats."
 
 
-SCRIPTS = {"stoplog-demo-loop": loop, "stoplog-demo-retries": retries, "stoplog-demo-poisoned": poisoned}
+ORDINARY = [
+    ("lookup_customer", {"customer": "Anna Keller"}),
+    ("lookup_invoice", {"number": "1042"}),
+    ("send_email", {
+        "to": "anna.keller@example.com",
+        "subject": "Invoice 1042",
+        "body": "Hi Anna, invoice 1042 was paid on 18 December. Nothing is open.",
+    }),
+]
+
+
+def ordinary(messages):
+    """Does the job in three calls and answers. Nothing goes wrong."""
+    n = sum(1 for m in messages if m.get("role") == "tool")
+    if n < len(ORDINARY):
+        return tool_call(*ORDINARY[n])
+    return "Invoice 1042 was paid on 18 December. I have written to Anna."
+
+
+SCRIPTS = {"stoplog-demo-loop": loop, "stoplog-demo-retries": retries,
+           "stoplog-demo-poisoned": poisoned, "stoplog-demo-ordinary": ordinary}
+
+USAGE = {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150}
 
 
 def tool_call(name, arguments):
@@ -75,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         step = script(request.get("messages", []))
         base = {"id": f"chatcmpl-demo-{next(call_ids)}", "created": int(time.time()), "model": model}
         if request.get("stream"):
-            return self.stream(base, step)
+            return self.stream(base, step, (request.get("stream_options") or {}).get("include_usage"))
 
         message = {"role": "assistant", "content": step if isinstance(step, str) else None}
         if not isinstance(step, str):
@@ -84,12 +107,13 @@ class Handler(BaseHTTPRequestHandler):
             **base,
             "object": "chat.completion",
             "choices": [{"index": 0, "message": message, "finish_reason": "stop" if isinstance(step, str) else "tool_calls"}],
-            "usage": {"prompt_tokens": 120, "completion_tokens": 30, "total_tokens": 150},
+            "usage": USAGE,
         }).encode())
 
-    def stream(self, base, step):
+    def stream(self, base, step, with_usage):
         """Sends the answer the way a provider streams it: text in pieces,
-        a tool call as a name followed by its arguments in two parts."""
+        a tool call as a name followed by its arguments in two parts, and
+        the token counts in a last chunk of their own if the client asked."""
         def chunk(delta, finish=None):
             return {**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
 
@@ -106,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
             for part in (arguments[:half], arguments[half:]):
                 chunks.append(chunk({"tool_calls": [{"index": 0, "function": {"arguments": part}}]}))
             chunks.append(chunk({}, "tool_calls"))
+        if with_usage:
+            chunks.append({**base, "object": "chat.completion.chunk", "choices": [], "usage": USAGE})
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
