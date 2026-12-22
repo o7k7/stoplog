@@ -238,12 +238,32 @@ Stoplog serves a page that shows the record, at <http://127.0.0.1:8889> unless `
 - **Sessions:** every session with its agent role, its tool calls, and how many were flagged or blocked. A session opens into its calls in order, each with its argument names and sizes and, where a check reported or stopped it, the reason.
 - **Tools:** every tool your agents called, how often, in how many sessions, when last, and what `TOOL_LABELS` says it does.
 - **Tokens:** tokens per day and per agent role, as the provider reported them.
+- **Suggestions:** settings worked out from the record, ready to copy. See below.
 
 The page reads the record every five seconds. It only reads: no setting or policy can be changed from it.
 
 - **What it counts:** the newest 10,000 entries, which Stoplog holds in memory. With `RECORD_DIR` set they are read back from the files at the start, so a restart does not empty the page. Without it the page starts empty after every restart.
 - **It has no login.** By default it answers on this machine only, and only to requests addressed to `localhost` or `127.0.0.1`. `CONSOLE_ADDR=:8889` makes it reachable from other hosts: do that only on a network where everyone may read what your agents did, or put a proxy with a login in front of it. In a container, publish the port to `127.0.0.1` as in the Docker command above.
 - **`CONSOLE_ADDR=off`** starts no console. If the address is already in use, Stoplog logs that and runs without the console.
+
+### Settings from the record
+
+You don't have to know every tool name and a sensible limit in advance. Run your agents through Stoplog for a while, then open **Suggestions** in the console: it proposes settings from what the agents did.
+
+![The Suggestions page: three settings to copy, and where each value comes from](docs/console-suggestions.png)
+
+- **What it goes by:** the sessions in which nothing was flagged or blocked. A session that went wrong is what the settings should stop, so it is left out.
+- **`TOOL_ALLOWLIST`:** the tools called in those sessions. Tools seen only elsewhere are listed apart with the reason, for you to add or leave off.
+- **`CALL_LIMITS`:** twice the most calls seen in one session, at least 20 for all tools together. A tool gets a limit of its own, at least 5, when `TOOL_LABELS` says it changes something or sends data out.
+- **`TOKEN_BUDGET`:** three times the largest session.
+- **What it would have reported:** the page counts which sessions in the record go past the suggested settings, so you see what they catch before you use them.
+
+The settings only report until `FAIL_CLOSED_TYPES` names what to block; the page gives that line too. Two things to keep in mind:
+
+- The suggestion allows what your agents did while nothing was flagged, whether or not that was right. Read it before you use it.
+- A few sessions are little to go by, and the page says so below twenty. A week of ordinary work gives a better picture.
+
+Stoplog never applies a suggestion itself. It does not suggest `ALLOWED_DOMAINS`, because the record holds no addresses.
 
 ### Request headers (set by your agent framework)
 
