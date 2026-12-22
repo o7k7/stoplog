@@ -95,6 +95,7 @@ func TestSelfTest_SettingsThatDoNotHold(t *testing.T) {
 		"roles":                     {map[string]string{"AGENT_ROLE_GRANTS": "worker:read_file"}, "AGENT_ROLE_GRANTS"},
 		"labels":                    {map[string]string{"TOOL_LABELS": "send_email:sends"}, "no check in this build uses labels"},
 		"misspelled label":          {map[string]string{"TOOL_LABELS": "send_email:sends,send"}, `send_email the label "send"`},
+		"broken label entry":        {map[string]string{"TOOL_LABELS": "send_email=sends;fetch_page:outside"}, "TOOL_LABELS: send_email=sends could not be read"},
 		"exceptions":                {map[string]string{"ALLOWED_AFTER_OUTSIDE": "reply_email"}, "ALLOWED_AFTER_OUTSIDE"},
 		"limit on an unknown label": {map[string]string{"CALL_LIMITS": "@change:5"}, `CALL_LIMITS names the label "change"`},
 		"limit on an unused label":  {map[string]string{"CALL_LIMITS": "@changes:5", "TOOL_LABELS": "send_email:sends"}, `gives no tool that label`},
@@ -235,4 +236,40 @@ func TestSelfTest_CallLimits(t *testing.T) {
 	// A limit on a tool the allowlist refuses can't be reached either.
 	_, out = runTest(t, map[string]string{"CALL_LIMITS": "pay:2", "TOOL_ALLOWLIST": "read_file"})
 	wantLine(t, out, "SKIPPED", "no limit covers a tool that is allowed")
+}
+
+// What the proxy says at start about TOOL_LABELS: nothing when every entry
+// was read, and each mistyped entry by name otherwise.
+func TestMistypedLabels(t *testing.T) {
+	for name, tc := range map[string]struct {
+		labels string
+		want   []string
+	}{
+		"unset":                    {"", nil},
+		"well formed":              {" fetch_page:outside ; gmail : outside, private,sends ;", nil},
+		"equals sign":              {"send_email=sends;fetch_page:outside", []string{"TOOL_LABELS: send_email=sends could not be read"}},
+		"no tool":                  {":sends", []string{"TOOL_LABELS: :sends could not be read"}},
+		"no label":                 {"send_email:;fetch_page: ,", []string{"TOOL_LABELS: send_email:, fetch_page: , could not be read"}},
+		"misspelled label":         {"send_email:send", []string{`gives send_email the label "send", which no build knows`}},
+		"comma between entries":    {"fetch_page:outside,send_email:sends", []string{`the label "send_email:sends"`, "separated by semicolons, not commas"}},
+		"one broken, one unknown":  {"oops;send_email:mails", []string{"TOOL_LABELS: oops could not be read", `the label "mails"`}},
+		"several broken, one line": {"a=b;c", []string{"TOOL_LABELS: a=b, c could not be read"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("TOOL_LABELS", tc.labels)
+			got := mistypedLabels(detect.LoadPolicy())
+			if len(tc.want) == 0 {
+				if len(got) != 0 {
+					t.Fatalf("warned about settings that are fine: %q", got)
+				}
+				return
+			}
+			all := strings.Join(got, "\n")
+			for _, want := range tc.want {
+				if !strings.Contains(all, want) {
+					t.Errorf("warnings %q lack %q", got, want)
+				}
+			}
+		})
+	}
 }

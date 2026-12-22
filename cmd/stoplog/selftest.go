@@ -71,6 +71,7 @@ const (
 func testCommand(w io.Writer) int {
 	policy := detect.LoadPolicy()
 	problems := append(unreadablePatterns(policy), unreadableLimits()...)
+	problems = append(problems, unreadableLabels()...)
 	fromControlPlane, source := false, "your environment settings"
 
 	// The running proxy prefers the control plane's policy and keeps the
@@ -305,13 +306,7 @@ func settingProblems(policy detect.Policy, results []testResult) []string {
 	if len(policy.ToolLabels) > 0 && !labelLimits {
 		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels unless CALL_LIMITS names one (\"@changes:20\"). They change nothing.")
 	}
-	for _, tool := range slices.Sorted(maps.Keys(policy.ToolLabels)) {
-		for _, label := range slices.Sorted(maps.Keys(policy.ToolLabels[tool])) {
-			if !slices.Contains(detect.ToolLabelNames, label) {
-				problems = append(problems, fmt.Sprintf("TOOL_LABELS gives %s the label %q, which no build knows. The labels are %s.", tool, label, strings.Join(detect.ToolLabelNames, ", ")))
-			}
-		}
-	}
+	problems = append(problems, unknownLabels(policy)...)
 	if len(policy.AllowedAfterOutside) > 0 {
 		problems = append(problems, "ALLOWED_AFTER_OUTSIDE is set, but this build has no check that it makes an exception to. It changes nothing.")
 	}
@@ -363,6 +358,52 @@ func unreadableLimits() []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("CALL_LIMITS: %s could not be read and is ignored. Each entry needs the form target:max, where the target is a tool, @label or *, and max is at least 1.", strings.Join(bad, ", "))}
+}
+
+// unreadableLabels reports TOOL_LABELS entries that give no tool a label:
+// LoadPolicy dropped them because they are malformed, or they name a tool
+// and nothing after it.
+func unreadableLabels() []string {
+	var bad []string
+	for _, e := range detect.SplitToolLabels(os.Getenv("TOOL_LABELS")) {
+		labelled := false
+		for _, labels := range detect.ParseToolLabels(e) {
+			labelled = len(labels) > 0
+		}
+		if !labelled {
+			bad = append(bad, e)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("TOOL_LABELS: %s could not be read and is ignored. Each entry needs the form tool:label,label, and entries are separated by semicolons.", strings.Join(bad, ", "))}
+}
+
+// unknownLabels reports the labels in the policy that no check knows,
+// which is what a misspelled label or a comma between two entries gives.
+func unknownLabels(policy detect.Policy) []string {
+	var problems []string
+	for _, tool := range slices.Sorted(maps.Keys(policy.ToolLabels)) {
+		for _, label := range slices.Sorted(maps.Keys(policy.ToolLabels[tool])) {
+			if slices.Contains(detect.ToolLabelNames, label) {
+				continue
+			}
+			hint := ""
+			if strings.Contains(label, ":") {
+				hint = " Entries are separated by semicolons, not commas."
+			}
+			problems = append(problems, fmt.Sprintf("TOOL_LABELS gives %s the label %q, which no build knows. The labels are %s.%s", tool, label, strings.Join(detect.ToolLabelNames, ", "), hint))
+		}
+	}
+	return problems
+}
+
+// mistypedLabels is what the proxy says at start about the TOOL_LABELS in
+// its environment: a tool whose label was not read is silently not covered
+// by any check that goes by label.
+func mistypedLabels(policy detect.Policy) []string {
+	return append(unreadableLabels(), unknownLabels(policy)...)
 }
 
 func printReport(w io.Writer, policy detect.Policy, results []testResult, problems []string, source string, fromControlPlane bool) {

@@ -54,3 +54,24 @@ func TestToolLabels_LeftOutWhenUnset(t *testing.T) {
 		}
 	}
 }
+
+func TestToolLabels_SpacesAroundAToolNameAreNotPartOfIt(t *testing.T) {
+	labels := ParseToolLabels(" gmail : outside ;send_email :sends")
+	p := Policy{ToolLabels: labels}
+	if len(labels) != 2 || !p.HasLabel("gmail", LabelOutside) || !p.HasLabel("send_email", LabelSends) {
+		t.Errorf("labels: %v", labels)
+	}
+}
+
+func TestSplitToolLabels_KeepsEntriesThatCannotBeRead(t *testing.T) {
+	got := SplitToolLabels(" fetch_page:outside ;; send_email=sends ; :sends;")
+	want := []string{"fetch_page:outside", "send_email=sends", ":sends"}
+	if len(got) != len(want) {
+		t.Fatalf("entries: %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("entry %d: %q, want %q", i, got[i], want[i])
+		}
+	}
+}
