@@ -276,6 +276,29 @@ td .id { display: inline-block; max-width: 34ch; min-width: 12ch; }
   overflow-x: auto;
 }
 
+/* ---- suggested settings ---- */
+
+.settings { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; }
+.settings .code { flex: 1; min-width: 0; }
+.code {
+  margin: 0;
+  font: 13.5px/1.6 var(--code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.copy {
+  font: inherit;
+  font-size: 14px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+.copy:hover { background: var(--accent-ground); border-color: var(--accent); }
+.note.after { margin-top: 10px; }
+
 .foot { padding-top: 0; padding-bottom: 36px; color: var(--soft); font-size: 13px; }
 .foot p { margin: 0; max-width: 90ch; }
 

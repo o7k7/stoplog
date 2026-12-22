@@ -1,5 +1,6 @@
-// The console's script. It reads two addresses of the program it was
-// served by (api/overview and api/session) and draws what they return.
+// The console's script. It reads three addresses of the program it was
+// served by (api/overview, api/session and api/suggestion) and draws what
+// they return.
 //
 // Everything shown comes from the record, and much of the record comes
 // from a model's output: tool names, argument names and values, finding
@@ -21,8 +22,12 @@
   var TITLES = {
     sessions: 'What your agents did',
     tools: 'Tools your agents called',
-    tokens: 'Tokens used'
+    tokens: 'Tokens used',
+    suggestions: 'Settings this record suggests'
   };
+  // The findings the suggested settings report, for the line that turns
+  // blocking on.
+  var BLOCK_LINE = 'FAIL_CLOSED_TYPES=unauthorized_tool,call_limit_exceeded,token_budget_exceeded';
 
   var $title = document.getElementById('title');
   var $back = document.getElementById('back');
@@ -36,6 +41,8 @@
     overview: null,
     detail: null,      // the session being looked at, when the route is one
     missing: false,    // that session is no longer held in memory
+    suggestion: null,  // what api/suggestion returned, on that view
+    copied: false,
     noticedOnly: false,
     showAll: false,
     drawn: '',         // what the page was last drawn from
@@ -137,8 +144,10 @@
     var at = route();
     var wanted = [read('api/overview')];
     if (at.view === 'session') wanted.push(read('api/session?id=' + encodeURIComponent(at.id)));
+    if (at.view === 'suggestions') wanted.push(read('api/suggestion'));
     Promise.all(wanted).then(function (got) {
       state.overview = got[0];
+      if (at.view === 'suggestions') state.suggestion = got[1];
       state.detail = at.view === 'session' ? got[1] : null;
       state.missing = at.view === 'session' && got[1] === null;
       state.updated = new Date();
@@ -163,6 +172,7 @@
     // does not jump every five seconds. Times like "3 min ago" are the
     // exception: they are part of the key through the minute.
     var key = JSON.stringify([at, o, state.detail, state.missing, state.noticedOnly, state.showAll,
+      at.view === 'suggestions' ? [state.suggestion, state.copied] : null,
       Math.floor(Date.now() / 60000)]);
     if (key === state.drawn) return;
     state.drawn = key;
@@ -189,6 +199,11 @@
     if (o.record.entries === 0) {
       $totals.hidden = true;
       drawEmpty(o);
+      return;
+    }
+    if (at.view === 'suggestions') {
+      $totals.hidden = true;
+      drawSuggestions(state.suggestion);
       return;
     }
     drawTotals(o);
@@ -367,6 +382,156 @@
     $view.appendChild(el('p', { class: 'note', text: 'Token counts are the ones the provider reports. A streamed answer has them only when the request asks the provider to include usage.' }));
   }
 
+  // ---- the settings the record suggests ----
+
+  function limitName(target) {
+    return target === '*' ? 'Tool calls in one session' : 'Calls to ' + target + ' in one session';
+  }
+
+  function settingsPanel(lines, withCopy) {
+    var text = lines.join('\n');
+    var panel = el('div', { class: 'panel settings' }, el('pre', { class: 'code', text: text }));
+    // Copying needs a page the browser trusts with the clipboard: this
+    // machine's own address, or https.
+    if (withCopy && navigator.clipboard && window.isSecureContext) {
+      panel.appendChild(el('button', {
+        type: 'button', class: 'copy', text: state.copied ? 'Copied' : 'Copy',
+        on: { click: function () {
+          navigator.clipboard.writeText(text + '\n').then(function () {
+            state.copied = true;
+            draw();
+            setTimeout(function () { state.copied = false; draw(); }, 2000);
+          }).catch(function () {});
+        } }
+      }));
+    }
+    return panel;
+  }
+
+  function toolList(names) {
+    var line = el('span');
+    names.forEach(function (name, i) {
+      if (i > 0) line.appendChild(document.createTextNode(', '));
+      line.appendChild(el('span', { class: 'id', text: name }));
+    });
+    return line;
+  }
+
+  function whyLeftOut(t) {
+    if (t.why === 'name') return 'Its name can\u2019t be written in a setting.';
+    if (t.why === 'noticed') {
+      return 'Its own calls were flagged or blocked' +
+        ((t.findings || []).length ? ': ' + t.findings.join(', ').replace(/_/g, ' ') + '.' : '.');
+    }
+    return 'Called only in sessions where something was flagged or blocked.';
+  }
+
+  function whyFlagged(f) {
+    var parts = [];
+    f.unlisted.forEach(function (u) {
+      parts.push(plural(u.calls, 'call', 'calls') + ' to ' + u.name + ', which is not on the list');
+    });
+    f.over_limit.forEach(function (u) {
+      parts.push(plural(u.calls, 'call', 'calls') + ' past the limit for ' + (u.name === '*' ? 'all tools' : u.name));
+    });
+    if (f.over_budget) parts.push(n(f.tokens) + ' tokens, over the budget');
+    return parts.join('; ');
+  }
+
+  function drawSuggestions(s) {
+    if (!s) {
+      $view.appendChild(el('p', { class: 'note', text: 'Reading\u2026' }));
+      return;
+    }
+    var leftSessions = s.sessions - s.ordinary;
+    if (s.lines.length === 0) {
+      $view.appendChild(el('p', { class: 'note', text: s.ordinary === 0
+        ? 'There is nothing to go by yet. Something was flagged or blocked in ' +
+          (s.sessions === 1 ? 'the one session' : 'each of the ' + n(s.sessions) + ' sessions') +
+          ' in the record, and a suggestion is made only from sessions in which nothing was.'
+        : 'There is nothing to go by yet: no tool call and no token count is in the record.' }));
+      return;
+    }
+
+    var basis = el('p', { class: 'note' },
+      'Worked out from ' + (s.ordinary === s.sessions ? 'all ' : '') + plural(s.ordinary, 'session', 'sessions') +
+      (s.ordinary === s.sessions ? '' : ' of ' + n(s.sessions)) +
+      ', between ' + dayAndClock(s.first) + ' and ' + dayAndClock(s.last) + ': the ones in which nothing was flagged or blocked. ' +
+      (leftSessions > 0 ? plural(leftSessions, 'session was', 'sessions were') + ' left out. ' : ''));
+    if (s.thin) {
+      basis.appendChild(el('strong', { text: 'That is little to go by. A week of ordinary work gives a better picture.' }));
+    }
+    $view.appendChild(basis);
+
+    $view.appendChild(settingsPanel(s.lines, true));
+    $view.appendChild(el('p', { class: 'note after', text:
+      'These settings only report. Stoplog blocks nothing until FAIL_CLOSED_TYPES says what to block. ' +
+      'Read them before you use them: they allow what your agents did while nothing was flagged, whether or not that was right.' }));
+
+    // Where each value comes from.
+    var rows = [];
+    if (s.tools.length) {
+      rows.push(el('tr', null,
+        el('td', { text: 'Tools an agent may call' }),
+        el('td', { class: 'num', text: n(s.tools.length) }),
+        el('td', null, 'Called in those sessions: ', toolList(s.tools))));
+    }
+    s.limits.forEach(function (l) {
+      rows.push(el('tr', null,
+        el('td', { text: limitName(l.target) }),
+        el('td', { class: 'num', text: n(l.max) }),
+        el('td', { text: 'The most seen in one session: ' + n(l.seen) })));
+    });
+    if (s.budget) {
+      rows.push(el('tr', null,
+        el('td', { text: 'Tokens in one session' }),
+        el('td', { class: 'num', text: n(s.budget.tokens) }),
+        el('td', { text: 'The largest session: ' + n(s.budget.largest) })));
+    }
+    $view.appendChild(el('h2', { text: 'Where each value comes from' }));
+    $view.appendChild(table([{ text: 'Setting' }, { text: 'Suggested', cls: 'num' }, { text: 'In the record' }], rows));
+    $view.appendChild(el('p', { class: 'note after', text:
+      'A call limit is twice the most seen in one session, and at least 5 for one tool and 20 for all tools together. ' +
+      'The token budget is three times the largest session. ' +
+      (s.labelled
+        ? 'A tool gets a limit of its own when TOOL_LABELS says that it changes something or sends data out.'
+        : 'No tool has a limit of its own, because Stoplog knows your tools only by name: say with TOOL_LABELS which ones change something or send data out.') +
+      (s.budget ? '' : ' There is no token budget, because the record holds no token counts.') }));
+
+    if (s.left_out.length) {
+      $view.appendChild(el('h2', { text: 'Tools left off the list' }));
+      $view.appendChild(table([{ text: 'Tool' }, { text: 'Calls', cls: 'num' }, { text: 'Why' }],
+        s.left_out.map(function (t) {
+          return el('tr', null,
+            el('td', null, el('span', { class: 'id', title: t.name, text: t.name })),
+            count(t.calls),
+            el('td', { text: whyLeftOut(t) }));
+        })));
+      $view.appendChild(el('p', { class: 'note after', text:
+        'With the list in place, a call to one of these is reported as an unauthorized tool. Add the ones your agents need.' }));
+    }
+
+    $view.appendChild(el('h2', { text: 'What these settings would have reported in this record' }));
+    if (s.would_flag.length === 0) {
+      $view.appendChild(el('p', { class: 'note', text: 'Nothing. No session in the record goes past them.' }));
+    } else {
+      $view.appendChild(table([{ text: 'Session' }, { text: 'Agent role', cls: 'hide-narrow' }, { text: 'Calls', cls: 'num' }, { text: 'What' }],
+        s.would_flag.map(function (f) {
+          return el('tr', null,
+            el('td', null, sessionLink(f.id)),
+            el('td', { class: 'hide-narrow' + (f.role ? '' : ' dim'), text: f.role || 'none given' }),
+            count(f.calls),
+            el('td', { text: whyFlagged(f) }));
+        })));
+      if (s.would_flag_more > 0) {
+        $view.appendChild(el('p', { class: 'note after', text: plural(s.would_flag_more, 'more session is', 'more sessions are') + ' not listed.' }));
+      }
+    }
+    $view.appendChild(el('p', { class: 'note after', text:
+      'This is counted from the record, not run again through the checks. Once the settings report only what you want stopped, this line turns blocking on:' }));
+    $view.appendChild(settingsPanel([BLOCK_LINE], false));
+  }
+
   // ---- one session ----
 
   function findingLines(findings) {
@@ -491,6 +656,7 @@
 
   window.addEventListener('hashchange', function () {
     state.detail = null;
+    state.suggestion = null;
     state.missing = false;
     state.showAll = false;
     if (state.overview) draw();

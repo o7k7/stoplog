@@ -48,7 +48,7 @@ Press Enter to end the demo and remove its containers.
 
 ![The console after the demo: four conversations, three of them with a blocked call](console.png)
 
-Each conversation opens into its calls in order, with the blocked one marked and the reason beside it. **Tools** lists every tool the agent called and what it does; **Tokens** counts tokens per day and per kind of agent.
+Each conversation opens into its calls in order, with the blocked one marked and the reason beside it. **Tools** lists every tool the agent called and what it does; **Tokens** counts tokens per day and per kind of agent; **Suggestions** proposes settings from the one conversation in which nothing went wrong, and shows that they would have reported the other three.
 
 The page is published to your machine only. If port 8889 is in use, give it another one: `DEMO_CONSOLE_PORT=8899 ./demo/run.sh`. When the output does not go to a terminal, as in CI, the demo does not wait.
 

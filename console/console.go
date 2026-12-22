@@ -1,7 +1,8 @@
 // Package console is the page built into Stoplog that shows the record of
 // what the agent did: the sessions, each session's calls in order, the
-// tools seen and the tokens used. It only reads the record; nothing in it
-// changes a setting or a policy.
+// tools seen, the tokens used, and the settings the record suggests (see
+// suggest.go). It only reads the record; nothing in it changes a setting
+// or a policy.
 //
 // The page has no login. It is meant to listen on this machine only (see
 // LocalOnly), and whoever makes it listen elsewhere decides who can reach
@@ -84,6 +85,7 @@ func Handler(src Source, info Info) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/overview", h.overview)
 	mux.HandleFunc("/api/session", h.session)
+	mux.HandleFunc("/api/suggestion", h.suggestion)
 	mux.Handle("/", h.files)
 	return h.guard(mux)
 }
