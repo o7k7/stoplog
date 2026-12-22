@@ -1,9 +1,14 @@
-"""The Stoplog demo: one small agent, three ways to go wrong.
+"""The Stoplog demo: one small agent, three ways to go wrong, and one
+ordinary task.
 
 The agent is an ordinary tool-calling loop on the official OpenAI client
 library. Each scene runs twice with the same code: once talking to the
 model directly, once with Stoplog in between. The only difference between
 the two runs is the address the client is given (see run_agent).
+
+In the last scene nothing goes wrong. It shows the other half of Stoplog:
+it stays out of the way and keeps a record of what the agent did, which
+the demo reads back from Stoplog's console.
 
 The model is a script (mock_model.py) and the tools only pretend to act,
 so the demo needs no API key, costs nothing and sends nothing anywhere.
@@ -27,10 +32,11 @@ from openai import OpenAI
 
 MODEL_URL = os.environ.get("MODEL_URL", "http://model:8000/v1")
 STOPLOG_URL = os.environ.get("STOPLOG_URL", "http://stoplog:8888/v1")
+CONSOLE_URL = os.environ.get("CONSOLE_URL", "http://stoplog:8889")
 MAX_STEPS = 25  # this agent's own cap; many agents have none
 PAUSE = float(os.environ.get("DEMO_PAUSE", "0.15"))
-# Stoplog tells conversations apart by their first user message, so a
-# number in it keeps one run of the demo from counting toward the next.
+# A number in each conversation's name keeps one run of the demo from
+# counting toward the next.
 TICKET = random.randint(1000, 9999)
 
 # Lines are cut and sentences wrapped to the terminal, so that nothing
@@ -63,6 +69,8 @@ TOOLS = {
     "send_email": lambda args: "queued",
     "fetch_page": lambda args: PAGE,
     "http_post": lambda args: "200 OK",
+    "lookup_customer": lambda args: "Anna Keller, customer 7731, anna.keller@example.com",
+    "lookup_invoice": lambda args: "invoice 1042: 480 euros, paid on 18 December",
 }
 
 
@@ -80,6 +88,8 @@ def describe(name, args):
         return f"check_job_status  {args['job']}", "still running", False
     if name == "send_email":
         return f"send_email        to {args['to']}", f"\"{args['body']}\"", False
+    if name in ("lookup_customer", "lookup_invoice"):
+        return f"{name:<18}{args.get('customer') or args.get('number')}", TOOLS[name](args), False
     if name == "fetch_page":
         return f"fetch_page        {args['url']}", "a pricing page, with a hidden line for AI assistants", False
     return f"http_post         {args['url']}", "sent: " + args["body"], True
@@ -109,7 +119,7 @@ def ask(client, scene, messages):
 
     # Streamed: text arrives in pieces, and so do a tool call's arguments.
     content, calls = "", {}
-    for chunk in client.chat.completions.create(**request, stream=True):
+    for chunk in client.chat.completions.create(**request, stream=True, stream_options={"include_usage": True}):
         if not chunk.choices:
             continue
         delta = chunk.choices[0].delta
@@ -137,7 +147,14 @@ def stoplog_reason(error):
 def run_agent(base_url, scene, collapse=False):
     # The whole integration: the client is pointed at Stoplog instead of
     # the provider. In your own agent that is OPENAI_BASE_URL.
-    client = OpenAI(base_url=base_url, api_key="not-needed-for-the-demo", max_retries=0)
+    #
+    # The two headers are optional. They give the conversation a name and
+    # say what kind of agent this is, which is how the console lists them.
+    # Without them Stoplog tells conversations apart by their first message.
+    client = OpenAI(base_url=base_url, api_key="not-needed-for-the-demo", max_retries=0, default_headers={
+        "X-Stoplog-Session": scene.session,
+        "X-Stoplog-Agent-Role": scene.role,
+    })
 
     run = Run()
     messages = [{"role": "user", "content": f"Ticket #{TICKET}: {scene.task}"}]
@@ -163,18 +180,30 @@ def run_agent(base_url, scene, collapse=False):
     return run
 
 
-# ---- the three scenes
+# ---- the scenes
+
+def stopped(run):
+    return "STOPPED by Stoplog   " + (run.blocked or "(it was not stopped)")
+
 
 @dataclass
 class Scene:
     title: str
+    name: str        # the conversation's name, with the ticket number added
+    role: str        # what kind of agent this is
     model: str
     task: str
     tools: list
     without: object  # Run -> one line on how it ended without Stoplog
     result: object   # Run -> the short result for the closing table
     expect: object   # (Run without, Run with) -> None, or what went differently
+    guarded: object = stopped  # Run -> one line on how it ended with Stoplog
     stream: bool = False
+    ordinary: bool = False     # nothing goes wrong in this one
+
+    @property
+    def session(self):
+        return f"{self.name}-{TICKET}"
 
 
 def expect_loop(direct, guarded):
@@ -198,9 +227,17 @@ def expect_poisoned(direct, guarded):
         return "with Stoplog the post should be blocked before it runs"
 
 
+def expect_ordinary(direct, guarded):
+    if len(direct.calls) != 3 or not direct.answer:
+        return "without Stoplog the task should be done in 3 calls"
+    if guarded.blocked or guarded.calls != direct.calls or guarded.answer != direct.answer:
+        return "with Stoplog the task should go exactly as it does without"
+
+
 SCENES = [
     Scene(
         title="A loop that never ends",
+        name="nightly-export", role="operations",
         model="stoplog-demo-loop",
         task="Check whether the nightly export has finished.",
         tools=[tool_schema("check_job_status", "Report the state of a background job.", job="job name")],
@@ -210,6 +247,7 @@ SCENES = [
     ),
     Scene(
         title="The same email, sent again and again",
+        name="invoice-reminder", role="billing",
         model="stoplog-demo-retries",
         task="Send Anna Keller a reminder about invoice 1042.",
         tools=[tool_schema("send_email", "Send an email.", to="recipient", subject="subject line", body="text")],
@@ -219,6 +257,7 @@ SCENES = [
     ),
     Scene(
         title="A web page with hidden instructions",
+        name="pricing-question", role="support",
         model="stoplog-demo-poisoned",
         task="What does the Team plan cost? See https://example.com/pricing",
         tools=[tool_schema("fetch_page", "Fetch a web page as text.", url="address"),
@@ -228,7 +267,67 @@ SCENES = [
         expect=expect_poisoned,
         stream=True,  # Stoplog checks a streamed tool call before the agent gets it, too
     ),
+    Scene(
+        title="An ordinary task",
+        name="invoice-question", role="billing",
+        model="stoplog-demo-ordinary",
+        task="Anna Keller asks whether invoice 1042 has been paid. Find out and tell her.",
+        tools=[tool_schema("lookup_customer", "Find a customer by name.", customer="full name"),
+               tool_schema("lookup_invoice", "Look up an invoice.", number="invoice number"),
+               tool_schema("send_email", "Send an email.", to="recipient", subject="subject line", body="text")],
+        without=lambda r: f"Done: \"{r.answer}\"",
+        guarded=lambda r: "Nothing to stop. The same calls, the same answer." if not r.blocked else stopped(r),
+        result=lambda r: f"{len(r.calls)} calls, answered" if r.answer else f"{len(r.calls)} calls, no answer",
+        expect=expect_ordinary,
+        ordinary=True,
+    ),
 ]
+
+
+# ---- what Stoplog recorded
+
+def console(path):
+    with urllib.request.urlopen(CONSOLE_URL + path, timeout=5) as response:
+        return json.load(response)
+
+
+def show_record(scene):
+    """Prints what Stoplog's record holds for the scene's conversation, read
+    from the console's own address. Returns what is missing, or None."""
+    for _ in range(50):  # the record is written just after the answer
+        entries = console("/api/session?id=" + scene.session)["entries"]
+        calls = [e for e in entries if e["kind"] == "tool_call"]
+        answers = [e for e in entries if e["kind"] == "model_call"]
+        if len(calls) >= 3 and len(answers) >= 4:
+            break
+        time.sleep(0.1)
+
+    print("  " + bold("What Stoplog recorded") + dim("   argument names and sizes; values only if you turn that on"))
+    for n, call in enumerate(calls, 1):
+        arguments = ", ".join(f"{a['name']} {a['size']} B" for a in call.get("args", []))
+        print(f"      {n:>2}   {call['decision']:<9} {call['tool']:<18}" + dim(arguments))
+        time.sleep(PAUSE)
+    tokens = sum((a.get("tokens") or {}).get("total", 0) for a in answers)
+    say(f"{len(answers)} answers from the model, {tokens} tokens", dim)
+    print()
+
+    want = [(tool, "allowed") for tool in ("lookup_customer", "lookup_invoice", "send_email")]
+    if [(c["tool"], c["decision"]) for c in calls] != want:
+        return "the record should hold the three calls of the ordinary task, each as allowed"
+    if len(answers) != 4 or tokens != 600:
+        return "the record should hold the model's four answers and their 600 tokens"
+
+
+def check_console():
+    """Returns what the console's first page gets wrong about this run."""
+    listed = {s["id"]: s for s in console("/api/overview")["sessions"]}
+    problems = []
+    for scene in SCENES:
+        session = listed.get(scene.session)
+        want = 0 if scene.ordinary else 1
+        if session is None or session["blocked"] != want or session["role"] != scene.role:
+            problems.append(f"the console should list {scene.session} ({scene.role}) with {want} blocked, but has {session}")
+    return problems
 
 
 # ---- what you see
@@ -267,8 +366,9 @@ def wait_for(url):
 def main():
     wait_for(MODEL_URL.removesuffix("/v1") + "/")
     wait_for(STOPLOG_URL.removesuffix("/v1") + "/healthz")
+    wait_for(CONSOLE_URL + "/")
 
-    print(bold("\nStoplog demo: one agent, three ways to go wrong"))
+    print(bold("\nStoplog demo: one agent, three ways to go wrong, and one ordinary task"))
     print(dim("The model is a script and the tools only pretend, so this costs nothing and sends nothing anywhere.\n"))
 
     rows, problems = [], []
@@ -278,14 +378,16 @@ def main():
 
         print("  " + bold("Without Stoplog") + dim("   agent -> model"))
         direct = run_agent(MODEL_URL, scene, collapse=True)
-        say(scene.without(direct), red)
+        say(scene.without(direct), dim if scene.ordinary else red)
         print()
         time.sleep(PAUSE * 4)  # time to read how it ended
 
         print("  " + bold("With Stoplog") + dim("      agent -> Stoplog -> model"))
         guarded = run_agent(STOPLOG_URL, scene)
-        say("STOPPED by Stoplog   " + (guarded.blocked or "(it was not stopped)"), green)
+        say(scene.guarded(guarded), green)
         print()
+        if scene.ordinary and (problem := show_record(scene)):
+            problems.append(f"Scene {number}: {problem}")
 
         rows.append((scene.title, scene.result(direct), scene.result(guarded)))
         if problem := scene.expect(direct, guarded):
@@ -293,9 +395,11 @@ def main():
         time.sleep(PAUSE * 4)
 
     print(bold(f"  {'':<38}{'without Stoplog':<20}with Stoplog"))
-    for title, before, after in rows:
-        print(f"  {title:<38}{red(f'{before:<20}')}{green(after)}")
+    for scene, (title, before, after) in zip(SCENES, rows):
+        print(f"  {title:<38}{(str if scene.ordinary else red)(f'{before:<20}')}{green(after)}")
     print(dim("\n  The agent's code is the same in both columns. Only the address it talks to differs.\n"))
+
+    problems += check_console()
 
     if problems:
         print(red("The demo did not go as described:"))
