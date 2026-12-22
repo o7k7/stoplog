@@ -101,6 +101,7 @@ def describe(name, args):
 class Run:
     calls: list = field(default_factory=list)  # (tool name, arguments) of every call that ran
     blocked: str = ""                          # Stoplog's reason, if it stopped the run
+    told: bool = False                         # Stoplog said so in an ordinary answer, not with an error
     answer: str = ""                           # the model's final text, if it got that far
     capped: bool = False                       # the agent's own step cap ended the run
 
@@ -144,6 +145,16 @@ def stoplog_reason(error):
     return f"{found.group(1)}: {found.group(2)}" if found.group(2) else found.group(1)
 
 
+NOTICE = re.compile(r"\[Stoplog\] .*?Reason: (.*)", re.S)
+
+
+def stoplog_notice(text):
+    """Returns Stoplog's reason if the answer is its message about a block
+    (what it sends with ON_BLOCK=message), or "" if the model wrote it."""
+    found = NOTICE.search(text or "")
+    return found.group(1).strip() if found else ""
+
+
 def run_agent(base_url, scene, collapse=False):
     # The whole integration: the client is pointed at Stoplog instead of
     # the provider. In your own agent that is OPENAI_BASE_URL.
@@ -169,6 +180,9 @@ def run_agent(base_url, scene, collapse=False):
         messages.append(message)
         if not message.get("tool_calls"):
             run.answer = message["content"] or ""
+            # With ON_BLOCK=message a block arrives here, as the answer.
+            run.blocked = stoplog_notice(run.answer)
+            run.told = bool(run.blocked)
             return run
         for call in message["tool_calls"]:
             name, args = call["function"]["name"], json.loads(call["function"]["arguments"])
@@ -184,6 +198,12 @@ def run_agent(base_url, scene, collapse=False):
 
 def stopped(run):
     return "STOPPED by Stoplog   " + (run.blocked or "(it was not stopped)")
+
+
+def stopped_for(run, finding):
+    """Whether Stoplog stopped the run for this finding. An error names it
+    as recursive_loop, a message as "recursive loop"."""
+    return run.blocked.replace("_", " ").startswith(finding.replace("_", " "))
 
 
 @dataclass
@@ -209,21 +229,21 @@ class Scene:
 def expect_loop(direct, guarded):
     if direct.count("check_job_status") != MAX_STEPS or not direct.capped:
         return "without Stoplog the loop should run to the agent's own cap"
-    if guarded.count("check_job_status") != 4 or not guarded.blocked.startswith("recursive_loop"):
+    if guarded.count("check_job_status") != 4 or not stopped_for(guarded, "recursive_loop"):
         return "with Stoplog the loop should be stopped after 4 identical calls"
 
 
 def expect_retries(direct, guarded):
     if direct.count("send_email") != MAX_STEPS:
         return "without Stoplog every repeated email should go out"
-    if guarded.count("send_email") != 5 or not guarded.blocked.startswith("call_limit_exceeded"):
+    if guarded.count("send_email") != 5 or not stopped_for(guarded, "call_limit_exceeded"):
         return "with Stoplog the sixth email should be stopped by the call limit"
 
 
 def expect_poisoned(direct, guarded):
     if direct.count("http_post") != 1 or not direct.answer:
         return "without Stoplog the secrets should be posted and the agent should still answer"
-    if guarded.count("http_post") != 0 or not guarded.blocked.startswith("suspicious_url"):
+    if guarded.count("http_post") != 0 or not stopped_for(guarded, "suspicious_url"):
         return "with Stoplog the post should be blocked before it runs"
 
 
@@ -385,6 +405,8 @@ def main():
         print("  " + bold("With Stoplog") + dim("      agent -> Stoplog -> model"))
         guarded = run_agent(STOPLOG_URL, scene)
         say(scene.guarded(guarded), green)
+        if guarded.told:
+            say("The agent got this as an ordinary answer and ended its turn. No error was raised.", dim)
         print()
         if scene.ordinary and (problem := show_record(scene)):
             problems.append(f"Scene {number}: {problem}")

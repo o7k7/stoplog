@@ -63,6 +63,25 @@ FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 
 `call_limit_exceeded` counts actions where `token_budget_exceeded` counts cost: a refund, a bulk email or a deploy is an expensive mistake that uses few tokens. With the type in `FAIL_CLOSED_TYPES`, the call that would go over the limit is stopped in the model's answer, before your agent can run it. Without it, the call is reported once your agent has made it.
 
+#### What a blocked agent gets
+
+By default a block is an API error: a `403` with `"type": "stoplog_policy_block"`, or an error event in a stream. Your SDK raises it, and an agent that doesn't catch it stops there.
+
+```bash
+ON_BLOCK=message
+```
+
+With `ON_BLOCK=message` a block is an ordinary answer instead: an assistant message with no tool calls, in which a text that starts with `[Stoplog]` says what was stopped and why. Text the model had already written stays in front of it. The agent ends its turn and hands that text to its user, and the model reads it on the next turn and can try something else.
+
+```
+[Stoplog] A tool call in this answer was blocked, so none of the answer's tool calls ran. Reason: call limit exceeded on send_email (call 6 to send_email in this session; the limit is 5)
+```
+
+- **Nothing more gets through.** When one tool call of an answer is blocked, all tool calls of that answer are removed.
+- **Chat Completions and Anthropic Messages only,** streamed or not. For the Responses API, whose conversation is kept at the provider, and for any answer Stoplog can't rewrite safely, the block stays an error.
+- **A refused request is answered the same way:** a session over its token budget or caught in a loop gets the message as the model's answer, and the request never reaches the provider.
+- **Your agent sees no error,** so look for `[Stoplog]` in an answer, or at the record and the console, to know that a block happened.
+
 Two of the types are about the limits of checking itself. Add `detection_skipped` to refuse traffic a check could not finish in time, instead of letting it through: without it, a request made large enough is a request that is not checked. A streamed tool call too large to hold is refused whenever any argument finding (or `oversized_tool_call` itself) is fail-closed.
 
 ---
@@ -188,6 +207,9 @@ CUSTOM_ARG_PATTERNS=ssn_leak:high:\d{3}-\d{2}-\d{4};api_key:critical:sk-[a-zA-Z0
 # Blocking  (fail-open by default; list finding types to make fail-closed)
 FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 
+# What the agent gets on a block  (error = an API error, the default; message = an ordinary answer that says why)
+ON_BLOCK=error
+
 # Injection stripping  (needs the Pro build, the free one ignores it; rewrites matching tool-result content before forwarding)
 STRIP_INJECTION=false
 
@@ -300,7 +322,7 @@ Three extension points, all implemented by `detect.ProxyDetector`:
 
 2. **Response path** (`Inspect`) — the one place a tool call can be inspected *before* the agent executes it. Scoped to pure-function checks (allowlist, arg scanning, quarantine) that are safe to run twice. Non-streaming responses are checked whole.
 
-3. **Streaming responses** — text streams through with no added delay. Once a tool call starts, its events are held back until the stream ends, assembled, and run through the same `Inspect` (an agent can't execute a tool call before its arguments are complete, so this costs it nothing). A blocked call never reaches the agent: it gets an SSE error event instead, which the OpenAI and Anthropic SDKs raise as an API error. The stream is also tapped asynchronously (sliding 256 KB window) so token usage is credited to the session.
+3. **Streaming responses** — text streams through with no added delay. Once a tool call starts, its events are held back until the stream ends, assembled, and run through the same `Inspect` (an agent can't execute a tool call before its arguments are complete, so this costs it nothing). A blocked call never reaches the agent: it gets an SSE error event instead, which the OpenAI and Anthropic SDKs raise as an API error, or with `ON_BLOCK=message` a text that says why, after which the stream ends normally. The stream is also tapped asynchronously (sliding 256 KB window) so token usage is credited to the session.
 
 Both response paths read OpenAI Chat Completions (`tool_calls` and legacy `function_call`), the OpenAI Responses API (client-side `*_call` items such as `function_call`, `local_shell_call`, `computer_call`, `custom_tool_call`), and Anthropic Messages (`tool_use`). The format is recognized from the response itself, so an OpenAI-compatible gateway in front of either provider works too. Tool calls the provider executes itself (web search, code interpreter, hosted MCP) are not checked: by the time they reach the sidecar they have already run.
 

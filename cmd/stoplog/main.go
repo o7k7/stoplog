@@ -36,6 +36,7 @@ Stoplog is configured with environment variables. The most common ones:
   UPSTREAM_URL       provider to forward to (default https://api.openai.com)
   TOOL_ALLOWLIST     comma-separated tools the agent may call
   FAIL_CLOSED_TYPES  finding types that block the request instead of only reporting
+  ON_BLOCK           what the agent gets on a block: "error" (default) or "message"
   TOKEN_BUDGET       tokens a session may use
   EVENTS_FILE        file to append findings to, one JSON object per line
   RECORD_DIR         directory to keep the record of every agent action in
@@ -114,6 +115,9 @@ func main() {
 
 	log.Printf("Stoplog %s listening on %s, forwarding to %s", buildVersion(), cfg.ListenAddr, cfg.Upstream)
 	log.Print(recordCfg.describe())
+	if cfg.OnBlock == proxy.BlockWithMessage {
+		log.Print("a block is answered with a message the agent can carry on from, not with an error (ON_BLOCK=message)")
+	}
 	for _, problem := range mistypedLabels(envPolicy) {
 		log.Printf("warning: %s", problem)
 	}

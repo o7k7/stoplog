@@ -50,6 +50,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: run the demo
         run: DEMO_PAUSE=0 ./demo/run.sh
+      # The same scenes with a block sent as an answer, not as an error.
+      - name: run the demo with ON_BLOCK=message
+        run: ON_BLOCK=message DEMO_PAUSE=0 ./demo/run.sh
 
   fuzz:
     runs-on: ubuntu-latest
@@ -75,6 +78,8 @@ jobs:
 
       # streaming tool-call gate — must never alter a stream it doesn't block
       - run: go test -run '^$' -fuzz=FuzzGatePassthrough -fuzztime=20s ./proxy/...
+      # and, when a block is sent as a message, must never let a tool call through
+      - run: go test -run '^$' -fuzz=FuzzGateBlockedMessage -fuzztime=20s ./proxy/...
       - run: go test -run '^$' -fuzz=FuzzStreamAssembler -fuzztime=20s ./transport/...
       - run: go test -run '^$' -fuzz=FuzzExtractResponseToolCalls -fuzztime=20s ./transport/...
 

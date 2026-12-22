@@ -70,6 +70,7 @@ type toolCallGate struct {
 	state    gateState
 	srcErr   error // sticky error (usually io.EOF) from src
 	lastSent time.Time
+	sentText bool // an event that looked like answer text has gone out
 }
 
 func newToolCallGate(src io.ReadCloser, req *http.Request, cfg Config, inspector ResponseDetector, provider transport.Provider) *toolCallGate {
@@ -165,6 +166,7 @@ func (g *toolCallGate) handleEvent(ev []byte) {
 
 	if g.state == gatePassing {
 		if !toolCall {
+			g.sentText = g.sentText || carriesText(ev)
 			g.out.Write(ev)
 			return
 		}
@@ -256,12 +258,33 @@ func (g *toolCallGate) check() bool {
 }
 
 // block drops everything held and sends the client an error event in its
-// place; the rest of the stream is then discarded.
+// place; the rest of the stream is then discarded. With Config.OnBlock set
+// to BlockWithMessage the stream is instead ended normally, with a text
+// that says what was stopped, whenever such an ending can be built for it
+// (see messageEvents).
 func (g *toolCallGate) block(reason error) {
+	ending := sseBlockEvent(g.blockFormat(), reason)
+	if g.cfg.OnBlock == BlockWithMessage {
+		if events, ok := messageEvents(g.asm.Format(), g.held.Bytes(), answerNotice(reason), g.sentText); ok {
+			ending = events
+		}
+	}
 	g.held.Reset()
 	g.pending.Reset()
-	g.out.Write(sseBlockEvent(g.blockFormat(), reason))
+	g.out.Write(ending)
 	g.state = gateBlocked
+}
+
+// carriesText reports whether a stream event looks like a piece of the
+// answer's text: a Chat Completions chunk with non-empty content, or an
+// Anthropic text delta. It only decides whether a notice starts a new
+// paragraph, so a cheap look at the bytes is enough.
+func carriesText(ev []byte) bool {
+	if bytes.Contains(ev, []byte(`"text_delta"`)) {
+		return true
+	}
+	i := bytes.Index(ev, []byte(`"content":"`))
+	return i >= 0 && !bytes.HasPrefix(ev[i+len(`"content":"`):], []byte(`"`))
 }
 
 // blockFormat picks the error event shape the client's SDK expects: the

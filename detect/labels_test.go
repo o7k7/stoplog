@@ -75,3 +75,16 @@ func TestSplitToolLabels_KeepsEntriesThatCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+// The words a blocked agent's user gets: what was found, on which tool and
+// the detail, without the session id and the severity of the log line.
+func TestFindingsError_Notice(t *testing.T) {
+	e := &FindingsError{Findings: []Finding{
+		{Type: CallLimitExceeded, Severity: SeverityHigh, Tool: "send_email", SessionID: "s-1", Detail: "call 6 to send_email in this session; the limit is 5"},
+		{Type: "token_budget_exceeded", Severity: SeverityHigh, SessionID: "s-1"},
+	}}
+	want := "call limit exceeded on send_email (call 6 to send_email in this session; the limit is 5); token budget exceeded"
+	if got := e.Notice(); got != want {
+		t.Errorf("notice %q, want %q", got, want)
+	}
+}

@@ -84,7 +84,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			log.Printf("detection finding: %s %s: %v", r.Method, r.URL.Path, res.err)
 		}
 		if res.blocked {
-			writeBlocked(w, res.err)
+			h.refuse(w, r, body, res.err)
 			return
 		}
 		if res.rewritten != nil {
@@ -94,12 +94,22 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case <-ctx.Done():
 		log.Printf("detection skipped (budget exceeded): %s %s", r.Method, r.URL.Path)
 		if block, reason := notifySkipped(h.detector, r, "request", len(body)); block {
-			writeBlocked(w, reason)
+			h.refuse(w, r, body, reason)
 			return
 		}
 	}
 
 	h.proxy.ServeHTTP(w, r)
+}
+
+// refuse answers a request that is not forwarded: with an assistant
+// message when the deployment asked for that and the request is for an API
+// whose answers Stoplog can write, with the policy-block error otherwise.
+func (h *handler) refuse(w http.ResponseWriter, r *http.Request, body []byte, reason error) {
+	if h.cfg.OnBlock == BlockWithMessage && writeMessage(w, r, body, requestNotice(reason)) {
+		return
+	}
+	writeBlocked(w, reason)
 }
 
 // writeBlocked responds in roughly the shape OpenAI/Anthropic SDKs expect
