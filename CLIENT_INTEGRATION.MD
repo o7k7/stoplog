@@ -154,6 +154,7 @@ Set on the sidecar process:
 | `MAX_FANOUT` | integer, default `10` | Max sub-agents a session may spawn (via `X-Stoplog-Parent-Session`). `0` disables. |
 | `CALL_LIMITS` | `send_email:5;@changes:20;*:200` | Most calls one session may make to a tool, to every tool with a label (`@changes`), or to tools altogether (`*`). The next call is reported as `call_limit_exceeded`. With that type in `FAIL_CLOSED_TYPES`, it is blocked in the model's answer, before your agent can run it; if several tool calls arrive in one answer and one of them is over, the whole answer is refused. Counts are per session and do not reset. Unset = no limit. |
 | `FAIL_CLOSED_TYPES` | `token_budget_exceeded,recursive_loop` | Finding types that **block** the request instead of just logging. Empty = fully fail-open (the default — nothing is ever blocked unless you opt in). |
+| `ON_BLOCK` | `error` (default) or `message` | What your agent gets when the sidecar blocks: an API error, or an ordinary assistant message without tool calls, with a text marked `[Stoplog]` that says why (section 6). Any other value stops the sidecar at start. |
 | `STRIP_INJECTION` | `true`/`false`, default `false` | Neutralize detected prompt-injection content in tool results before it reaches the model, rather than only flagging it. Pro build only: the free build ignores it. |
 
 ### Option B — control plane API / web console
@@ -206,6 +207,16 @@ it from the policy editor.
   Non-streaming: the response is replaced with a `403`. Streaming: the
   status was already `200`, so the stream ends with an error event
   instead (section 3). Either way your SDK raises an error.
+- **With `ON_BLOCK=message` a block is an answer, not an error.** A refused
+  request and a blocked tool call both reach your agent as an ordinary
+  assistant message with no tool calls. The sidecar's text starts with
+  `[Stoplog]` and says what was stopped and why; it follows whatever text
+  the model had already written, and a stream ends normally. When one tool
+  call of an answer is blocked, all tool calls of that answer are removed.
+  This covers Chat Completions and Anthropic Messages. The Responses API,
+  and any answer the sidecar can't rewrite safely, still get the error
+  described above. Your SDK raises nothing in this mode, so check for the
+  `[Stoplog]` marker if your code needs to know.
 - **A dead upstream provider** (network failure, outage) is a genuine
   failure, not a detection decision — your client gets a `502 Bad Gateway`
   rather than a silently fabricated success.

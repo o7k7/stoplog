@@ -46,6 +46,25 @@ func (e *FindingsError) Error() string {
 	return strings.Join(parts, "; ")
 }
 
+// Notice says the findings in words for the person using the agent, for
+// the message Stoplog can put in place of a blocked answer (see
+// proxy.Explainer): the kind of finding, the tool, and the detail, without
+// the session id and the severity that the log line carries.
+func (e *FindingsError) Notice() string {
+	parts := make([]string, 0, len(e.Findings))
+	for _, f := range e.Findings {
+		part := strings.ReplaceAll(f.Type, "_", " ")
+		if f.Tool != "" {
+			part += " on " + f.Tool
+		}
+		if f.Detail != "" {
+			part += " (" + f.Detail + ")"
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "; ")
+}
+
 // asError returns nil for an empty slice so callers can return it directly
 // without an extra "if len(findings) == 0" check at every call site.
 func asError(findings []Finding) error {

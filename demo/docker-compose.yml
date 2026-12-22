@@ -23,6 +23,9 @@ services:
       FAIL_CLOSED_TYPES: recursive_loop,call_limit_exceeded,suspicious_url
       # At most five emails per conversation.
       CALL_LIMITS: "send_email:5"
+      # What the agent gets when Stoplog blocks: an API error, or with
+      # ON_BLOCK=message ./run.sh an ordinary answer that says why.
+      ON_BLOCK: ${ON_BLOCK:-error}
       # What the tools do, for the console's list of tools.
       TOOL_LABELS: "fetch_page:outside;lookup_customer:private;lookup_invoice:private;send_email:sends;http_post:sends"
       # The console: the record of what the agents did, as a page. Inside

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"time"
@@ -17,6 +18,10 @@ type Config struct {
 	// that doesn't finish within this budget is skipped and the request
 	// is forwarded anyway (fail-open).
 	DetectionTimeout time.Duration
+	// OnBlock says what the agent gets when Stoplog blocks: BlockWithError
+	// (the default, and what an empty value means) or BlockWithMessage.
+	// See notice.go.
+	OnBlock string
 }
 
 // LoadConfig reads sidecar configuration from the environment.
@@ -39,9 +44,21 @@ func LoadConfig() (Config, error) {
 		return Config{}, err
 	}
 
+	// A block that is not what was asked for is worse than no start: a
+	// misspelled value must not quietly mean the other one.
+	onBlock := os.Getenv("ON_BLOCK")
+	switch onBlock {
+	case "":
+		onBlock = BlockWithError
+	case BlockWithError, BlockWithMessage:
+	default:
+		return Config{}, fmt.Errorf("ON_BLOCK is %q; it can be %q or %q", onBlock, BlockWithError, BlockWithMessage)
+	}
+
 	return Config{
 		ListenAddr:       addr,
 		Upstream:         upstream,
 		DetectionTimeout: 8 * time.Millisecond,
+		OnBlock:          onBlock,
 	}, nil
 }

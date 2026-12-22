@@ -129,7 +129,7 @@ func inspectNonStreamingResponse(cfg Config, respDetector ResponseDetector, sink
 	if res, ok := inspectBounded(cfg, respDetector, resp.Request, body); !ok {
 		log.Printf("response detection skipped (budget exceeded): %s %s", resp.Request.Method, resp.Request.URL.Path)
 		if block, reason := notifySkipped(respDetector, resp.Request, "response", len(body)); block {
-			setBlockedResponse(resp, reason)
+			setBlockedResponse(cfg, resp, body, reason)
 			return
 		}
 	} else {
@@ -137,7 +137,7 @@ func inspectNonStreamingResponse(cfg Config, respDetector ResponseDetector, sink
 			log.Printf("response detection finding: %s %s: %v", resp.Request.Method, resp.Request.URL.Path, res.err)
 		}
 		if res.blocked {
-			setBlockedResponse(resp, res.err)
+			setBlockedResponse(cfg, resp, body, res.err)
 			return
 		}
 		if res.rewritten != nil {
@@ -150,10 +150,21 @@ func inspectNonStreamingResponse(cfg Config, respDetector ResponseDetector, sink
 	resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
 }
 
-// setBlockedResponse replaces resp in place with Stoplog's policy-block
-// error — the same body shape writeBlocked sends on the request side, so a
-// response-side block looks identical to the agent.
-func setBlockedResponse(resp *http.Response, reason error) {
+// setBlockedResponse replaces resp in place. By default with Stoplog's
+// policy-block error, the same body shape writeBlocked sends on the request
+// side, so a response-side block looks identical to the agent. With
+// Config.OnBlock set to BlockWithMessage, and an answer that can be
+// rewritten (see messageBody), with that answer stripped of its tool calls
+// and saying why; its status and headers stay the provider's.
+func setBlockedResponse(cfg Config, resp *http.Response, answer []byte, reason error) {
+	if cfg.OnBlock == BlockWithMessage && resp.StatusCode == http.StatusOK {
+		if body, ok := messageBody(answer, answerNotice(reason)); ok {
+			resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			resp.ContentLength = int64(len(body))
+			return
+		}
+	}
 	body := blockedBody(reason)
 	resp.StatusCode = http.StatusForbidden
 	resp.Status = http.StatusText(http.StatusForbidden)
