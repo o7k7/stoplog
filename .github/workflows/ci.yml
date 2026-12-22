@@ -42,6 +42,15 @@ jobs:
       - name: go test -race
         run: go test -race -count=1 ./...
 
+  # The demo checks its own results, so running it is an end-to-end test:
+  # the real OpenAI client library, through Stoplog built from this commit.
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run the demo
+        run: DEMO_PAUSE=0 ./demo/run.sh
+
   fuzz:
     runs-on: ubuntu-latest
     steps:

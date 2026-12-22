@@ -10,6 +10,26 @@ Runs synchronous, rule-based detection in the request/response path with an 8 ms
 
 ---
 
+## See it stop an agent
+
+```bash
+git clone https://github.com/o7k7/stoplog && cd stoplog
+./demo/run.sh
+```
+
+Three scenes of an agent going wrong, each run with and without Stoplog. It needs Docker and no API key: the model is a script and the tools only pretend.
+
+```
+                                        without Stoplog     with Stoplog
+  A loop that never ends                25 calls            4 calls
+  The same email, sent again and again  25 emails           5 emails
+  A web page with hidden instructions   secrets posted      nothing posted
+```
+
+The agent is the same in both columns. Only the address it talks to differs. [What the demo shows and how it is built](demo/README.md).
+
+---
+
 ## What it detects (Tier 1)
 
 All checks run in-process — no network call, no data leaves your environment.

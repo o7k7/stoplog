@@ -1,0 +1,4 @@
+# Keeps image builds from sending what they don't need.
+.git
+bin
+dist
