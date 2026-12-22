@@ -199,6 +199,28 @@ Without a control plane, findings go to the sidecar's log and, if `EVENTS_FILE` 
 tail -f stoplog-events.jsonl | jq 'select(.severity == "high")'
 ```
 
+### The record of what your agent did
+
+Findings say what went wrong. The record says what happened, also when nothing went wrong: every tool call the model asked for and whether it was allowed, flagged or blocked, every answer of the model with its token counts, and every request Stoplog refused.
+
+```bash
+RECORD_DIR=/var/lib/stoplog/record    # keep the record in files here; unset = in memory only
+RECORD_RETENTION_DAYS=30              # delete files older than this (default 30, 0 = keep)
+RECORD_ARGUMENTS=false                # true = also record the start of each argument's value, masked
+```
+
+One JSON object per line, one file per day:
+
+```json
+{"seq":41,"time":"2026-12-22T13:14:24Z","kind":"tool_call","session":"auto-d825…","tool":"send_email","call_id":"call_61a8…","source":"answer","args":[{"name":"body","size":41},{"name":"to","size":18}],"decision":"blocked","findings":[{"type":"call_limit_exceeded","severity":"high","detail":"call 6 to send_email in this session; the limit is 5"}],"prev":"e7fcf625…"}
+{"seq":42,"time":"2026-12-22T13:14:25Z","kind":"model_call","session":"auto-d825…","model":"gpt-4o","tokens":{"input":50,"output":50,"total":100},"prev":"aa9130b1…"}
+```
+
+- **What is left out by default:** argument values. Only their names and sizes are recorded, because values are where personal data and secrets are. With `RECORD_ARGUMENTS=true` the first 200 bytes of each value are kept, with email addresses, card-like numbers and keys masked.
+- **Tamper evidence:** each line carries the hash of the line before it. `stoplog verify` checks the chain and the numbering and says where they first break. It shows a changed, removed or added line. It can't show whether the newest lines were cut off, and it does not stop someone who rewrites every later line.
+- **It never slows a request down:** entries are written from a goroutine of their own, and when they arrive faster than they can be written they are dropped, not waited for.
+- **Limits:** there is no viewer yet, the files are the interface. A tool call is recorded when the model asks for it, so a call the agent makes on its own is not in it. A streamed answer has token counts only if the request asked the provider for them.
+
 ### Request headers (set by your agent framework)
 
 | Header | Purpose |
