@@ -216,3 +216,53 @@ func TestVerify_EmptyDirectory(t *testing.T) {
 		t.Fatal("a directory that does not exist verified")
 	}
 }
+
+func TestRecorder_ReadsTheNewestEntriesBackAfterARestart(t *testing.T) {
+	dir := t.TempDir()
+	r := newRecorder(t, Config{Dir: dir})
+	for i := 1; i <= 5; i++ {
+		r.Add(call("s1", fmt.Sprintf("tool_%d", i)))
+	}
+	r.Flush()
+
+	// A line that is not an entry must not stop the rest being read.
+	path := onlyFile(t, dir)
+	all := lines(t, path)
+	all = append(all[:4], "not an entry", all[4])
+	if err := os.WriteFile(path, []byte(strings.Join(all, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r = newRecorder(t, Config{Dir: dir, Keep: 3})
+	got := r.Entries()
+	if len(got) != 3 {
+		t.Fatalf("entries after restart = %d, want the newest 3", len(got))
+	}
+	for i, e := range got {
+		if want := fmt.Sprintf("tool_%d", i+3); e.Tool != want || e.Seq != uint64(i+3) {
+			t.Errorf("entry %d = %s (seq %d), want %s (seq %d)", i, e.Tool, e.Seq, want, i+3)
+		}
+	}
+}
+
+func TestRecorder_ReadsBackAcrossDailyFiles(t *testing.T) {
+	dir := t.TempDir()
+	day := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	r := newRecorder(t, Config{Dir: dir})
+	r.files.now = func() time.Time { return day }
+	r.Add(call("s1", "first_day"))
+	r.Flush()
+	day = day.AddDate(0, 0, 1)
+	r.Add(call("s1", "second_day_a"))
+	r.Add(call("s1", "second_day_b"))
+	r.Flush()
+
+	got := newRecorder(t, Config{Dir: dir}).Entries()
+	var tools []string
+	for _, e := range got {
+		tools = append(tools, e.Tool)
+	}
+	if want := "first_day second_day_a second_day_b"; strings.Join(tools, " ") != want {
+		t.Errorf("entries after restart = %v, want %s", tools, want)
+	}
+}

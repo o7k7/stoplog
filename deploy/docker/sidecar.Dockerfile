@@ -19,5 +19,8 @@ COPY --from=builder /out/stoplog /stoplog
 # reachable at all; the binary's own default is localhost only.
 ENV SIDECAR_ADDR=:8888
 EXPOSE 8888
+# The console (the page that shows what the agents did) has no login, so
+# it is not opened to the container's network here. To use it, set
+# CONSOLE_ADDR=:8889 and publish that port to 127.0.0.1.
 
 ENTRYPOINT ["/stoplog"]

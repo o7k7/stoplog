@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Stoplog console</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="#/sessions">Stoplog</a>
+    <nav aria-label="Views">
+      <a href="#/sessions" data-view="sessions">Sessions</a>
+      <a href="#/tools" data-view="tools">Tools</a>
+      <a href="#/tokens" data-view="tokens">Tokens</a>
+    </nav>
+    <p class="status" id="status" role="status">Loading</p>
+  </div>
+</header>
+
+<main id="main">
+  <p class="back" id="back" hidden><a href="#/sessions">All sessions</a></p>
+  <h1 id="title">What your agents did</h1>
+  <p class="note" id="note" hidden></p>
+  <dl class="totals" id="totals" hidden></dl>
+  <div id="view"></div>
+  <noscript><p class="note">This page needs JavaScript to show the record. The record itself is in the files in RECORD_DIR.</p></noscript>
+</main>
+
+<footer class="foot">
+  <p id="about"></p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

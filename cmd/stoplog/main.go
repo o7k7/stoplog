@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime/debug"
 
+	"github.com/o7k7/stoplog/console"
 	"github.com/o7k7/stoplog/detect"
 	"github.com/o7k7/stoplog/proxy"
 	"github.com/o7k7/stoplog/record"
@@ -38,6 +39,7 @@ Stoplog is configured with environment variables. The most common ones:
   TOKEN_BUDGET       tokens a session may use
   EVENTS_FILE        file to append findings to, one JSON object per line
   RECORD_DIR         directory to keep the record of every agent action in
+  CONSOLE_ADDR       address of the page that shows the record (default 127.0.0.1:8889, "off" for none)
 
 Point your agent's OPENAI_BASE_URL or ANTHROPIC_BASE_URL at the listen address.
 Full list of settings: https://github.com/o7k7/stoplog#configuration
@@ -111,6 +113,16 @@ func main() {
 
 	log.Printf("Stoplog %s listening on %s, forwarding to %s", buildVersion(), cfg.ListenAddr, cfg.Upstream)
 	log.Print(recordCfg.describe())
+	startConsole(consoleAddr(), console.Handler(recorder, console.Info{
+		Version:        buildVersion(),
+		Listen:         cfg.ListenAddr,
+		Upstream:       cfg.Upstream.String(),
+		RecordDir:      recordCfg.Dir,
+		ArgumentValues: recordCfg.argumentValues,
+		RetentionDays:  recordCfg.RetentionDays,
+		Labels:         func(tool string) []string { return knownLabels(policy.Get(), tool) },
+		LocalOnly:      console.IsLocalAddr(consoleAddr()),
+	}))
 	if err := http.ListenAndServe(cfg.ListenAddr, mux); err != nil {
 		log.Fatal(err)
 	}

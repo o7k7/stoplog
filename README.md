@@ -78,6 +78,8 @@ UPSTREAM_URL=https://api.openai.com ./stoplog
 
 `stoplog help` lists the main settings and `stoplog version` prints the version. Each release has a `checksums.txt` with the SHA-256 of every archive.
 
+Then open <http://127.0.0.1:8889> in a browser. That is the [console](#the-console): it shows every tool call your agents make, as they make them.
+
 **Docker**
 
 ```bash
@@ -85,9 +87,13 @@ docker run --rm \
   -e UPSTREAM_URL=https://api.openai.com \
   -e TOOL_ALLOWLIST=read_file,http_get \
   -e FAIL_CLOSED_TYPES=unauthorized_tool \
+  -e CONSOLE_ADDR=:8889 \
   -p 127.0.0.1:8888:8888 \
+  -p 127.0.0.1:8889:8889 \
   ghcr.io/o7k7/stoplog:latest
 ```
+
+The two lines with 8889 make the console reachable from your machine, and only from it.
 
 **With Go**
 
@@ -147,6 +153,7 @@ All policy is configured via environment variables. A control plane (proprietary
 # Optional — both have defaults shown
 UPSTREAM_URL=https://api.openai.com      # or https://api.anthropic.com (default: https://api.openai.com)
 SIDECAR_ADDR=127.0.0.1:8888               # listen address (default: this machine only; ":8888" for all interfaces)
+CONSOLE_ADDR=127.0.0.1:8889               # address of the console (default: this machine only; "off" for no console)
 
 # Tool allowlist
 TOOL_ALLOWLIST=read_file,http_get         # comma-separated; empty = unrestricted
@@ -219,7 +226,23 @@ One JSON object per line, one file per day:
 - **What is left out by default:** argument values. Only their names and sizes are recorded, because values are where personal data and secrets are. With `RECORD_ARGUMENTS=true` the first 200 bytes of each value are kept, with email addresses, card-like numbers and keys masked.
 - **Tamper evidence:** each line carries the hash of the line before it. `stoplog verify` checks the chain and the numbering and says where they first break. It shows a changed, removed or added line. It can't show whether the newest lines were cut off, and it does not stop someone who rewrites every later line.
 - **It never slows a request down:** entries are written from a goroutine of their own, and when they arrive faster than they can be written they are dropped, not waited for.
-- **Limits:** there is no viewer yet, the files are the interface. A tool call is recorded when the model asks for it, so a call the agent makes on its own is not in it. A streamed answer has token counts only if the request asked the provider for them.
+- **Limits:** a tool call is recorded when the model asks for it, so a call the agent makes on its own is not in it. A streamed answer has token counts only if the request asked the provider for them.
+
+### The console
+
+Stoplog serves a page that shows the record, at <http://127.0.0.1:8889> unless `CONSOLE_ADDR` says otherwise. It needs nothing else to be installed or running.
+
+![A session in the console: five emails allowed, the sixth blocked by a call limit](docs/console.png)
+
+- **Sessions:** every session with its agent role, its tool calls, and how many were flagged or blocked. A session opens into its calls in order, each with its argument names and sizes and, where a check reported or stopped it, the reason.
+- **Tools:** every tool your agents called, how often, in how many sessions, when last, and what `TOOL_LABELS` says it does.
+- **Tokens:** tokens per day and per agent role, as the provider reported them.
+
+The page reads the record every five seconds. It only reads: no setting or policy can be changed from it.
+
+- **What it counts:** the newest 10,000 entries, which Stoplog holds in memory. With `RECORD_DIR` set they are read back from the files at the start, so a restart does not empty the page. Without it the page starts empty after every restart.
+- **It has no login.** By default it answers on this machine only, and only to requests addressed to `localhost` or `127.0.0.1`. `CONSOLE_ADDR=:8889` makes it reachable from other hosts: do that only on a network where everyone may read what your agents did, or put a proxy with a login in front of it. In a container, publish the port to `127.0.0.1` as in the Docker command above.
+- **`CONSOLE_ADDR=off`** starts no console. If the address is already in use, Stoplog logs that and runs without the console.
 
 ### Request headers (set by your agent framework)
 
