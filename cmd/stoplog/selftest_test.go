@@ -19,7 +19,7 @@ import (
 var everySetting = []string{
 	"TOOL_ALLOWLIST", "ALLOWED_DOMAINS", "TOKEN_BUDGET", "LOOP_THRESHOLD", "MAX_FANOUT",
 	"AGENT_ROLE_GRANTS", "FAIL_CLOSED_TYPES", "STRIP_INJECTION", "CUSTOM_ARG_PATTERNS",
-	"SHELL_TOOLS", "TOOL_LABELS", "ALLOWED_AFTER_OUTSIDE", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
+	"SHELL_TOOLS", "TOOL_LABELS", "ALLOWED_AFTER_OUTSIDE", "CALL_LIMITS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
 }
 
 const everyBlock = "unauthorized_tool,shell_metacharacters,path_traversal,suspicious_url," +
@@ -96,6 +96,9 @@ func TestSelfTest_SettingsThatDoNotHold(t *testing.T) {
 		"labels":                    {map[string]string{"TOOL_LABELS": "send_email:sends"}, "no check in this build uses labels"},
 		"misspelled label":          {map[string]string{"TOOL_LABELS": "send_email:sends,send"}, `send_email the label "send"`},
 		"exceptions":                {map[string]string{"ALLOWED_AFTER_OUTSIDE": "reply_email"}, "ALLOWED_AFTER_OUTSIDE"},
+		"limit on an unknown label": {map[string]string{"CALL_LIMITS": "@change:5"}, `CALL_LIMITS names the label "change"`},
+		"limit on an unused label":  {map[string]string{"CALL_LIMITS": "@changes:5", "TOOL_LABELS": "send_email:sends"}, `gives no tool that label`},
+		"broken limit":              {map[string]string{"CALL_LIMITS": "send_email:5;pay:0;oops"}, "CALL_LIMITS: pay:0, oops could not be read"},
 		"strip injection":           {map[string]string{"STRIP_INJECTION": "true"}, "STRIP_INJECTION"},
 		"broken pattern":            {map[string]string{"CUSTOM_ARG_PATTERNS": "ok:high:abc;broken:high:("}, "1 of 2 entries"},
 		"everything blocked": {map[string]string{
@@ -195,4 +198,41 @@ func TestSettingProblems_BlockThatDoesNotHold(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "the call went through") {
 		t.Errorf("got %q", got)
 	}
+}
+
+func TestSelfTest_CallLimits(t *testing.T) {
+	// Off by default, and the label problem goes away once a limit uses one.
+	_, out := runTest(t, nil)
+	wantLine(t, out, "OFF", detect.CallLimitExceeded)
+
+	code, out := runTest(t, map[string]string{"CALL_LIMITS": "@sends:3;*:50", "TOOL_LABELS": "send_email:sends"})
+	if code != 0 {
+		t.Errorf("exit code %d, want 0\n%s", code, out)
+	}
+	wantLine(t, out, "LOGGED", detect.CallLimitExceeded)
+	if strings.Contains(out, "uses labels") {
+		t.Errorf("labels are used by a limit, but the report says they are not:\n%s", out)
+	}
+
+	// Blocking is tried on the provider's answer, plain and streamed.
+	for limits, labels := range map[string]string{"send_email:2": "", "@sends:2": "send_email:sends", "*:2": ""} {
+		code, out = runTest(t, map[string]string{
+			"CALL_LIMITS": limits, "TOOL_LABELS": labels, "FAIL_CLOSED_TYPES": detect.CallLimitExceeded})
+		if code != 0 {
+			t.Errorf("%s: exit code %d, want 0\n%s", limits, code, out)
+		}
+		wantLine(t, out, "BLOCKED", detect.CallLimitExceeded)
+		wantLine(t, out, "ok", "normal tool call")
+	}
+
+	// A limit too far away to reach is said to be skipped, not missed.
+	code, out = runTest(t, map[string]string{"CALL_LIMITS": "*:5000"})
+	if code != 0 {
+		t.Errorf("exit code %d, want 0\n%s", code, out)
+	}
+	wantLine(t, out, "SKIPPED", detect.CallLimitExceeded)
+
+	// A limit on a tool the allowlist refuses can't be reached either.
+	_, out = runTest(t, map[string]string{"CALL_LIMITS": "pay:2", "TOOL_ALLOWLIST": "read_file"})
+	wantLine(t, out, "SKIPPED", "no limit covers a tool that is allowed")
 }

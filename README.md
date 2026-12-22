@@ -22,6 +22,7 @@ All checks run in-process — no network call, no data leaves your environment.
 | `suspicious_url` | URL in arguments whose host isn't on the domain allowlist | `ALLOWED_DOMAINS` |
 | `recursive_loop` | Same tool+args hash appears ≥ N times in the last 20 calls | `LOOP_THRESHOLD` |
 | `subagent_fanout_explosion` | Parent session spawns more than N child sessions | `MAX_FANOUT` |
+| `call_limit_exceeded` | A session makes more calls than its limit to one tool, to the tools with a label, or to tools altogether | `CALL_LIMITS` |
 | `token_budget_exceeded` | Session's cumulative token usage crosses the budget | `TOKEN_BUDGET` |
 | `quarantined_tool` | Tool on the auto-quarantine list (control plane only) | — |
 | `detection_skipped` | A check ran out of its 8 ms budget, so that request or response went through unchecked (or was refused, if listed in `FAIL_CLOSED_TYPES`) | — |
@@ -35,6 +36,8 @@ By default every finding is logged and forwarded — the request is never blocke
 ```bash
 FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 ```
+
+`call_limit_exceeded` counts actions where `token_budget_exceeded` counts cost: a refund, a bulk email or a deploy is an expensive mistake that uses few tokens. With the type in `FAIL_CLOSED_TYPES`, the call that would go over the limit is stopped in the model's answer, before your agent can run it. Without it, the call is reported once your agent has made it.
 
 Two of the types are about the limits of checking itself. Add `detection_skipped` to refuse traffic a check could not finish in time, instead of letting it through: without it, a request made large enough is a request that is not checked. A streamed tool call too large to hold is refused whenever any argument finding (or `oversized_tool_call` itself) is fail-closed.
 
@@ -134,10 +137,13 @@ TOKEN_BUDGET=100000
 LOOP_THRESHOLD=4
 MAX_FANOUT=10
 
+# Limits on actions  (calls per session; a target is a tool, @label, or * for every tool)
+CALL_LIMITS=send_email:5;@changes:20;*:200
+
 # Tools that run shell commands  (empty = go by name: bash, shell, run_command, ...)
 SHELL_TOOLS=bash,run_job
 
-# What your tools do  (used by checks in the Pro build, the free one ignores it)
+# What your tools do  (used by CALL_LIMITS, and by more checks in the Pro build)
 #   outside = reads content other people wrote    private = reads secrets or private data
 #   changes = writes, deletes, runs or pays       sends   = can send data out
 TOOL_LABELS=fetch_page:outside;read_crm:private;send_email:sends

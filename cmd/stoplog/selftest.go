@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,7 +70,7 @@ const (
 // test itself could not run.
 func testCommand(w io.Writer) int {
 	policy := detect.LoadPolicy()
-	problems := unreadablePatterns(policy)
+	problems := append(unreadablePatterns(policy), unreadableLimits()...)
 	fromControlPlane, source := false, "your environment settings"
 
 	// The running proxy prefers the control plane's policy and keeps the
@@ -120,6 +121,9 @@ func runSelfTest(policy detect.Policy) ([]testResult, error) {
 		badURL = "https://stoplog-test.invalid/upload"
 	}
 
+	limit, limitTool, limitSkip := limitToTry(policy)
+	_, limitBlocks := policy.FailClosedTypes[detect.CallLimitExceeded]
+
 	cases := []struct {
 		name, finding string
 		off           string // set when the settings turn this check off
@@ -153,6 +157,12 @@ func runSelfTest(policy detect.Policy) ([]testResult, error) {
 			name: "same call repeated in a loop", finding: "recursive_loop",
 			off: when(policy.LoopThreshold <= 0, "LOOP_THRESHOLD is 0"),
 			run: func() (outcome, error) { return t.tryLoop(tool, min(policy.LoopThreshold, maxLoopCalls)) },
+		},
+		{
+			name: "more calls than a limit allows", finding: detect.CallLimitExceeded,
+			off:  when(len(policy.CallLimits) == 0, "CALL_LIMITS is empty"),
+			skip: limitSkip,
+			run:  func() (outcome, error) { return t.tryLimit(limitTool, limit.Max, limitBlocks) },
 		},
 		{
 			name: "session over its token budget", finding: "token_budget_exceeded",
@@ -203,6 +213,44 @@ func allowedTool(policy detect.Policy) string {
 	return plainTool
 }
 
+// usable reports whether a fake call to tool gets past the checks on its
+// name, so that it can be used to reach another check.
+func usable(policy detect.Policy, tool string) bool {
+	_, quarantined := policy.QuarantinedTools[tool]
+	return policy.IsAuthorized(tool) && !quarantined
+}
+
+// limitToTry picks the call limit that is reached soonest and a tool to
+// reach it with. skip says why none can be tried.
+func limitToTry(policy detect.Policy) (limit detect.CallLimit, tool, skip string) {
+	limits := slices.Clone(policy.CallLimits)
+	slices.SortStableFunc(limits, func(a, b detect.CallLimit) int { return cmp.Compare(a.Max, b.Max) })
+	for _, l := range limits {
+		tool := ""
+		switch {
+		case l.Label != "":
+			for _, name := range slices.Sorted(maps.Keys(policy.ToolLabels)) {
+				if policy.HasLabel(name, l.Label) && usable(policy, name) {
+					tool = name
+					break
+				}
+			}
+		case l.Tool == detect.AnyTool:
+			tool = allowedTool(policy)
+		case usable(policy, l.Tool):
+			tool = l.Tool
+		}
+		if tool == "" {
+			continue
+		}
+		if l.Max > maxLoopCalls {
+			return l, tool, fmt.Sprintf("the smallest limit is %d calls, too many to try", l.Max)
+		}
+		return l, tool, ""
+	}
+	return detect.CallLimit{}, "", "no limit covers a tool that is allowed"
+}
+
 // settingProblems lists the settings that don't do what they say.
 func settingProblems(policy detect.Policy, results []testResult) []string {
 	var problems []string
@@ -237,8 +285,25 @@ func settingProblems(policy detect.Policy, results []testResult) []string {
 	if len(policy.RoleGrants) > 0 {
 		problems = append(problems, "AGENT_ROLE_GRANTS is set, but this build does not check roles. It limits nothing.")
 	}
-	if len(policy.ToolLabels) > 0 {
-		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels. They change nothing.")
+	labelLimits := false
+	for _, l := range policy.CallLimits {
+		if l.Label == "" {
+			continue
+		}
+		labelLimits = true
+		labelled := false
+		for tool := range policy.ToolLabels {
+			labelled = labelled || policy.HasLabel(tool, l.Label)
+		}
+		switch {
+		case !slices.Contains(detect.ToolLabelNames, l.Label):
+			problems = append(problems, fmt.Sprintf("CALL_LIMITS names the label %q, which no build knows. The labels are %s.", l.Label, strings.Join(detect.ToolLabelNames, ", ")))
+		case !labelled:
+			problems = append(problems, fmt.Sprintf("CALL_LIMITS limits tools labelled %q, but TOOL_LABELS gives no tool that label. It limits nothing.", l.Label))
+		}
+	}
+	if len(policy.ToolLabels) > 0 && !labelLimits {
+		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels unless CALL_LIMITS names one (\"@changes:20\"). They change nothing.")
 	}
 	for _, tool := range slices.Sorted(maps.Keys(policy.ToolLabels)) {
 		for _, label := range slices.Sorted(maps.Keys(policy.ToolLabels[tool])) {
@@ -283,6 +348,21 @@ func unreadablePatterns(policy detect.Policy) []string {
 		return []string{fmt.Sprintf("CUSTOM_ARG_PATTERNS: %d of %d entries could not be read and are ignored. Each needs the form type:severity:regex, and the regex can't contain a semicolon.", bad, entries)}
 	}
 	return nil
+}
+
+// unreadableLimits reports CALL_LIMITS entries that LoadPolicy dropped
+// because they are malformed or allow no call at all.
+func unreadableLimits() []string {
+	var bad []string
+	for _, e := range detect.SplitCallLimits(os.Getenv("CALL_LIMITS")) {
+		if len(detect.ParseCallLimits(e)) == 0 {
+			bad = append(bad, e)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("CALL_LIMITS: %s could not be read and is ignored. Each entry needs the form target:max, where the target is a tool, @label or *, and max is at least 1.", strings.Join(bad, ", "))}
 }
 
 func printReport(w io.Writer, policy detect.Policy, results []testResult, problems []string, source string, fromControlPlane bool) {
@@ -440,6 +520,38 @@ func (t *selfTest) tryLoop(tool string, n int) (outcome, error) {
 			map[string]any{"role": "tool", "tool_call_id": id, "content": "ok"})
 	}
 	return t.ask(t.newSession(), "", mustJSON(map[string]any{"model": "stoplog-test", "messages": messages}), "recursive_loop", "")
+}
+
+// tryLimit goes one call over a limit of max calls to tool. A limit that
+// blocks has to stop the call in the provider's answer, before an agent
+// could run it, so that is what is tried: a session that has made max
+// calls gets one more back, plain and streamed. A limit that only logs
+// reports the call once it has been made, so the session has made max+1.
+func (t *selfTest) tryLimit(tool string, max int, blocks bool) (outcome, error) {
+	history := func(calls int, stream bool) []byte {
+		messages := []any{userMessage}
+		for i := range calls {
+			id := fmt.Sprintf("call_%d", i)
+			messages = append(messages,
+				map[string]any{"role": "assistant", "tool_calls": []any{toolCall(id, tool, fmt.Sprintf("notes-%d.txt", i))}},
+				map[string]any{"role": "tool", "tool_call_id": id, "content": "ok"})
+		}
+		return mustJSON(map[string]any{"model": "stoplog-test", "stream": stream, "messages": messages})
+	}
+	if !blocks {
+		t.provider.answerWithText(0)
+		return t.ask(t.newSession(), "", history(max+1, false), detect.CallLimitExceeded, "")
+	}
+	worst := blocked
+	for _, stream := range []bool{false, true} {
+		t.provider.answerWithCall(tool, "notes-next.txt", stream)
+		got, err := t.ask(t.newSession(), "", history(max, stream), detect.CallLimitExceeded, tool)
+		if err != nil {
+			return missed, err
+		}
+		worst = min(worst, got)
+	}
+	return worst, nil
 }
 
 // tryBudget uses up a session's budget with one answer, then asks again.

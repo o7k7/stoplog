@@ -22,14 +22,17 @@ const LoopWindow = 20
 
 // CostTracker holds the stateful, per-session counters behind cost-runaway
 // and infinite-loop detection: cumulative token usage, repeated-call
-// hashes, and sub-agent fan-out. All state is in-memory and keyed by
+// hashes, sub-agent fan-out, and calls counted toward a CallLimit. All state is in-memory and keyed by
 // session ID; a multi-instance deployment would back this with Redis
 // instead, but a single sidecar process doesn't need that yet.
 type CostTracker struct {
-	mu       sync.Mutex
-	tokens   map[string]int
-	loops    map[string]*loopState
-	fanout   map[string]map[string]struct{}
+	mu     sync.Mutex
+	tokens map[string]int
+	loops  map[string]*loopState
+	fanout map[string]map[string]struct{}
+	// calls counts, per session, the calls made under each CallLimit
+	// target (see calllimit.go).
+	calls    map[string]map[string]int
 	lastSeen map[string]time.Time
 }
 
@@ -67,6 +70,7 @@ func NewCostTracker() *CostTracker {
 		tokens:   make(map[string]int),
 		loops:    make(map[string]*loopState),
 		fanout:   make(map[string]map[string]struct{}),
+		calls:    make(map[string]map[string]int),
 		lastSeen: make(map[string]time.Time),
 	}
 	go c.evictLoop()
@@ -90,6 +94,7 @@ func (c *CostTracker) evict() {
 			delete(c.tokens, id)
 			delete(c.loops, id)
 			delete(c.fanout, id)
+			delete(c.calls, id)
 			delete(c.lastSeen, id)
 		}
 	}
