@@ -1,0 +1,39 @@
+# The Stoplog demo: a scripted model, Stoplog in front of it, and a small
+# agent that runs each scene with and without Stoplog. Start it with
+# ./run.sh. Nothing is published to the host and nothing leaves it.
+name: stoplog-demo
+
+services:
+  # A stand-in for the model provider. It plays three scripts.
+  model:
+    image: stoplog-demo
+    build: .
+    command: ["python", "mock_model.py"]
+
+  # Stoplog, built from this checkout, forwarding to the stand-in model.
+  stoplog:
+    build:
+      context: ..
+      dockerfile: deploy/docker/sidecar.Dockerfile
+    environment:
+      UPSTREAM_URL: http://model:8000
+      # Stoplog only logs unless told to block. These are the three
+      # findings the scenes show.
+      FAIL_CLOSED_TYPES: recursive_loop,call_limit_exceeded,suspicious_url
+      # At most five emails per conversation.
+      CALL_LIMITS: "send_email:5"
+    depends_on:
+      - model
+
+  agent:
+    image: stoplog-demo
+    build: .
+    environment:
+      MODEL_URL: http://model:8000/v1
+      STOPLOG_URL: http://stoplog:8888/v1
+      DEMO_PAUSE: ${DEMO_PAUSE:-0.15}
+      FORCE_COLOR: ${FORCE_COLOR:-}
+      NO_COLOR: ${NO_COLOR:-}
+    depends_on:
+      - model
+      - stoplog

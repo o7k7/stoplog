@@ -6,7 +6,7 @@ DOCKERFILES := deploy/docker
 VERSION     ?= dev
 
 .PHONY: build build-sidecar run-sidecar \
-        test fmt vet tidy lint clean \
+        test fmt vet tidy lint demo clean \
         docker-build-sidecar release-build
 
 build: build-sidecar
@@ -30,6 +30,10 @@ tidy:
 	go mod tidy
 
 lint: fmt vet
+
+# Three scenes of an agent going wrong, with and without Stoplog. Needs Docker.
+demo:
+	./demo/run.sh
 
 clean:
 	rm -rf $(BUILD_DIR) ./dist
