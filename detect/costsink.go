@@ -41,6 +41,7 @@ func (s *CostSink) Capture(req *http.Request, body []byte) {
 			Session: sessionID,
 			Parent:  parentSessionIDFromRequest(req),
 			Role:    roleFromRequest(req),
+			User:    userFromRequest(req),
 			Model:   extractModel(body),
 		}
 		if ok {

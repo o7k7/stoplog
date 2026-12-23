@@ -13,6 +13,7 @@ const (
 	CtxSession       ctxKey = iota // X-Stoplog-Session
 	CtxParentSession               // X-Stoplog-Parent-Session
 	CtxRole                        // X-Stoplog-Agent-Role
+	CtxUser                        // X-Stoplog-User, cleaned and, with Config.UserIDKey, hashed
 
 	ctxStreamRequested // request body asked for "stream": true
 )

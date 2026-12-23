@@ -259,7 +259,7 @@ Stoplog serves a page that shows the record, at <http://127.0.0.1:8889> unless `
 
 - **Sessions:** every session with its agent role, its tool calls, and how many were flagged or blocked. A session opens into its calls in order, each with its argument names and sizes and, where a check reported or stopped it, the reason.
 - **Tools:** every tool your agents called, how often, in how many sessions, when last, and what `TOOL_LABELS` says it does.
-- **Tokens:** tokens per day and per agent role, as the provider reported them.
+- **Tokens:** tokens per day, per agent role and, when your agent sends `X-Stoplog-User`, per user, as the provider reported them.
 - **Suggestions:** settings worked out from the record, ready to copy. See below.
 
 The page reads the record every five seconds. It only reads: no setting or policy can be changed from it.
@@ -294,6 +294,15 @@ Stoplog never applies a suggestion itself. It does not suggest `ALLOWED_DOMAINS`
 | `X-Stoplog-Session` | Groups requests into one conversation for loop/budget tracking. Optional: without it, the sidecar recognises a conversation by its caller and first user message |
 | `X-Stoplog-Parent-Session` | Marks a sub-agent session; enables fan-out tracking |
 | `X-Stoplog-Agent-Role` | Declares the agent's role for per-role tool grant checks (Pro build only) |
+| `X-Stoplog-User` | Says which of your users the agent is working for. The record and the console then show it per session, and tokens per user |
+
+`X-Stoplog-User` is whatever your agent sends: a customer number, an account id, an address. Stoplog can't check it, never forwards it to the provider, and keeps at most 128 characters of it. If the record should say "the same person" without saying who, set a secret:
+
+```bash
+USER_ID_KEY=some-long-random-secret
+```
+
+Stoplog then keeps a keyed hash of each id (`u-3f9a…`) in place of the id itself. The same user gets the same hash for as long as the key stays the same, and without the key the hash can't be traced back to the id. Two users who start a conversation with the same words are also told apart by this header when no session header is set.
 
 ---
 

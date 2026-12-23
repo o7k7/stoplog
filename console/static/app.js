@@ -288,11 +288,15 @@
   }
 
   function drawSessions(o) {
+    // The user column is there only when some agent names its users.
+    var users = o.sessions.some(function (s) { return s.user; });
     var rows = o.sessions.map(function (s) {
       var open = function () { location.hash = '#/session/' + encodeURIComponent(s.id); };
       return el('tr', { class: 'link', on: { click: open } },
         el('td', null, sessionLink(s.id)),
         el('td', { class: 'hide-narrow' + (s.role ? '' : ' dim'), text: s.role || 'none given' }),
+        users ? el('td', { class: 'hide-narrow' + (s.user ? '' : ' dim') },
+          s.user ? el('span', { class: 'id', title: s.user, text: s.user }) : 'none given') : null,
         el('td', { class: 'when hide-narrow', title: new Date(s.last).toLocaleString(), text: ago(s.last) }),
         count(s.tool_calls),
         count(s.flagged, 'flagged'),
@@ -300,10 +304,12 @@
         el('td', { class: 'num hide-narrow' + (s.tokens ? '' : ' dim'), text: n(s.tokens) }));
     });
     $view.appendChild(table([
-      { text: 'Session' }, { text: 'Agent role', cls: 'hide-narrow' }, { text: 'Last active', cls: 'hide-narrow' },
+      { text: 'Session' }, { text: 'Agent role', cls: 'hide-narrow' },
+      users ? { text: 'User', cls: 'hide-narrow' } : null,
+      { text: 'Last active', cls: 'hide-narrow' },
       { text: 'Tool calls', cls: 'num' }, { text: 'Flagged', cls: 'num' }, { text: 'Blocked', cls: 'num' },
       { text: 'Tokens', cls: 'num hide-narrow' }
-    ], rows));
+    ].filter(Boolean), rows));
     if (o.more_sessions > 0) {
       $view.appendChild(el('p', { class: 'note', text: plural(o.more_sessions, 'older session is', 'older sessions are') + ' not listed.' }));
     }
@@ -379,6 +385,12 @@
     $view.appendChild(el('h2', { text: 'By agent role' }));
     $view.appendChild(table(heads('Agent role'),
       costRows(o.roles, function (name) { return name || 'none given'; }, most(o.roles))));
+    if (o.users.length) {
+      $view.appendChild(el('h2', { text: 'By user' }));
+      $view.appendChild(table(heads('User'),
+        costRows(o.users, function (name) { return name || 'none given'; }, most(o.users))));
+      $view.appendChild(el('p', { class: 'note after', text: 'A user is whoever the agent says it is working for, in the X-Stoplog-User header. Stoplog can\u2019t check that.' }));
+    }
     $view.appendChild(el('p', { class: 'note', text: 'Token counts are the ones the provider reports. A streamed answer has them only when the request asks the provider to include usage.' }));
   }
 
@@ -607,6 +619,7 @@
     var facts = el('p', { class: 'facts' });
     function fact(name, value) { facts.appendChild(el('span', null, name + ' ', value)); }
     fact('Agent role', el('b', { text: s.role || 'none given' }));
+    if (s.user) fact('User', el('b', { text: s.user }));
     if (s.parent) fact('Started by', sessionLink(s.parent));
     fact('From', el('b', { text: dayAndClock(s.first) }));
     fact('to', el('b', { text: clock(s.last) }));

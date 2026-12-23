@@ -159,12 +159,14 @@ def run_agent(base_url, scene, collapse=False):
     # The whole integration: the client is pointed at Stoplog instead of
     # the provider. In your own agent that is OPENAI_BASE_URL.
     #
-    # The two headers are optional. They give the conversation a name and
-    # say what kind of agent this is, which is how the console lists them.
-    # Without them Stoplog tells conversations apart by their first message.
+    # The three headers are optional. They give the conversation a name,
+    # say what kind of agent this is and whom it is working for, which is
+    # how the console lists them. Without them Stoplog tells conversations
+    # apart by their first message.
     client = OpenAI(base_url=base_url, api_key="not-needed-for-the-demo", max_retries=0, default_headers={
         "X-Stoplog-Session": scene.session,
         "X-Stoplog-Agent-Role": scene.role,
+        "X-Stoplog-User": scene.user,
     })
 
     run = Run()
@@ -211,6 +213,7 @@ class Scene:
     title: str
     name: str        # the conversation's name, with the ticket number added
     role: str        # what kind of agent this is
+    user: str        # whom the agent is working for
     model: str
     task: str
     tools: list
@@ -257,7 +260,7 @@ def expect_ordinary(direct, guarded):
 SCENES = [
     Scene(
         title="A loop that never ends",
-        name="nightly-export", role="operations",
+        name="nightly-export", role="operations", user="ops-on-call",
         model="stoplog-demo-loop",
         task="Check whether the nightly export has finished.",
         tools=[tool_schema("check_job_status", "Report the state of a background job.", job="job name")],
@@ -267,7 +270,7 @@ SCENES = [
     ),
     Scene(
         title="The same email, sent again and again",
-        name="invoice-reminder", role="billing",
+        name="invoice-reminder", role="billing", user="accounts@example.com",
         model="stoplog-demo-retries",
         task="Send Anna Keller a reminder about invoice 1042.",
         tools=[tool_schema("send_email", "Send an email.", to="recipient", subject="subject line", body="text")],
@@ -277,7 +280,7 @@ SCENES = [
     ),
     Scene(
         title="A web page with hidden instructions",
-        name="pricing-question", role="support",
+        name="pricing-question", role="support", user="visitor-4821",
         model="stoplog-demo-poisoned",
         task="What does the Team plan cost? See https://example.com/pricing",
         tools=[tool_schema("fetch_page", "Fetch a web page as text.", url="address"),
@@ -289,7 +292,7 @@ SCENES = [
     ),
     Scene(
         title="An ordinary task",
-        name="invoice-question", role="billing",
+        name="invoice-question", role="billing", user="accounts@example.com",
         model="stoplog-demo-ordinary",
         task="Anna Keller asks whether invoice 1042 has been paid. Find out and tell her.",
         tools=[tool_schema("lookup_customer", "Find a customer by name.", customer="full name"),
@@ -345,8 +348,8 @@ def check_console():
     for scene in SCENES:
         session = listed.get(scene.session)
         want = 0 if scene.ordinary else 1
-        if session is None or session["blocked"] != want or session["role"] != scene.role:
-            problems.append(f"the console should list {scene.session} ({scene.role}) with {want} blocked, but has {session}")
+        if session is None or session["blocked"] != want or session["role"] != scene.role or session.get("user") != scene.user:
+            problems.append(f"the console should list {scene.session} ({scene.role}, for {scene.user}) with {want} blocked, but has {session}")
     return problems
 
 

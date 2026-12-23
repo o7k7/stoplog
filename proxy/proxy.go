@@ -57,7 +57,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// provider, but resp.Request (which is that clone) is what CostSink and
 	// Inspect receive — context is inherited by the clone so they can still
 	// read the original values after the headers are gone.
-	r = stashStoplogHeaders(r)
+	r = stashStoplogHeaders(r, h.cfg.UserIDKey)
 	body := snapshotBody(r)
 	r = withConversationSession(r, body)
 	if requestsStream(body) {

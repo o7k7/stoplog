@@ -396,6 +396,15 @@ func parentSessionIDFromRequest(r *http.Request) string {
 	return r.Header.Get("X-Stoplog-Parent-Session")
 }
 
+// userFromRequest returns the end user a request is made for, as the proxy
+// kept it (see proxy.CtxUser): cleaned, and hashed when the deployment
+// asked for that. The header itself is not read here, so that neither can
+// be skipped.
+func userFromRequest(r *http.Request) string {
+	u, _ := r.Context().Value(proxy.CtxUser).(string)
+	return u
+}
+
 // roleFromRequest reads the role an agent framework declares for the agent
 // making the request.
 func roleFromRequest(r *http.Request) string {

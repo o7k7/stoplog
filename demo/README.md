@@ -63,7 +63,7 @@ The page is published to your machine only. If port 8889 is in use, give it anot
 
 The agent's code is the same in both runs of a scene. The one difference is the address its client is given: the model, or Stoplog. In your own agent that is `OPENAI_BASE_URL`.
 
-The agent also sends two optional headers, `X-Stoplog-Session` and `X-Stoplog-Agent-Role`. They give each conversation a name and say what kind of agent it is, which is how the console lists them. Without them Stoplog tells conversations apart by their first message.
+The agent also sends three optional headers, `X-Stoplog-Session`, `X-Stoplog-Agent-Role` and `X-Stoplog-User`. They give each conversation a name, say what kind of agent it is and whom it is working for, which is how the console lists them. Without them Stoplog tells conversations apart by their first message.
 
 ## The settings behind it
 

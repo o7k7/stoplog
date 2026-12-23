@@ -125,6 +125,7 @@ session attribution.
 | `X-Stoplog-Session` | Stable ID for one agent session/conversation. Used for loop detection, token budgets, taint tracking. | Derived from your API key and the conversation's first user message, so each conversation is its own session with no work on your side. Two conversations that open with the same message share one, and a client that drops its oldest messages starts a new one; set the header if either matters to you. |
 | `X-Stoplog-Parent-Session` | Set when your agent spawns a sub-agent, with the value being the spawning session's ID. Enables fan-out/privilege-handoff tracking. | Fan-out and handoff checks are skipped. |
 | `X-Stoplog-Agent-Role` | Declares which role (e.g. `supervisor`, `worker`) is making this call, matched against `RoleGrants` in policy. | Role-grant checks are skipped (unrestricted). |
+| `X-Stoplog-User` | Says which of your users this request is made for: a customer number, an account id, an address. Recorded with every tool call and every answer, shown per session in the console, and used to count tokens per user. The sidecar can't check it, never forwards it to the provider and keeps at most 128 characters. With `USER_ID_KEY` set, a keyed hash is kept in its place. | Nothing is recorded about who the agent worked for. |
 
 **Recommendation:** if your agent framework supports multi-agent handoffs,
 set `X-Stoplog-Session` to a UUID you generate per conversation (not per
@@ -154,6 +155,7 @@ Set on the sidecar process:
 | `MAX_FANOUT` | integer, default `10` | Max sub-agents a session may spawn (via `X-Stoplog-Parent-Session`). `0` disables. |
 | `CALL_LIMITS` | `send_email:5;@changes:20;*:200` | Most calls one session may make to a tool, to every tool with a label (`@changes`), or to tools altogether (`*`). The next call is reported as `call_limit_exceeded`. With that type in `FAIL_CLOSED_TYPES`, it is blocked in the model's answer, before your agent can run it; if several tool calls arrive in one answer and one of them is over, the whole answer is refused. Counts are per session and do not reset. Unset = no limit. |
 | `FAIL_CLOSED_TYPES` | `token_budget_exceeded,recursive_loop` | Finding types that **block** the request instead of just logging. Empty = fully fail-open (the default — nothing is ever blocked unless you opt in). |
+| `USER_ID_KEY` | any secret string | Keep a keyed hash (`u-` and 16 hex digits) of each `X-Stoplog-User` value in place of the value itself. The same user keeps the same hash while the key stays the same; change the key and every user gets a new one. Unset = the value is kept as sent. |
 | `ON_BLOCK` | `error` (default) or `message` | What your agent gets when the sidecar blocks: an API error, or an ordinary assistant message without tool calls, with a text marked `[Stoplog]` that says why (section 6). Any other value stops the sidecar at start. |
 | `STRIP_INJECTION` | `true`/`false`, default `false` | Neutralize detected prompt-injection content in tool results before it reaches the model, rather than only flagging it. Pro build only: the free build ignores it. |
 
