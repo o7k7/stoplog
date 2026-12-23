@@ -360,7 +360,7 @@ Both response paths read OpenAI Chat Completions (`tool_calls` and legacy `funct
 
 This repo contains **Tier 1** only — the commodity checks every deployment needs out of the box: allowlist enforcement, argument scanning, token/loop/fan-out budgets. These are name- and policy-based, safe to publish because they carry no proprietary signature logic.
 
-**Tier 2** — behavioral detection (indirect prompt injection, privilege escalation, chained data-exfiltration, suspicious tool sequencing) — is a closed-source plugin that implements the `Tier2Detector` interface defined in [`detect/tier2.go`](detect/tier2.go). The open-source build passes `nil` here; a private Pro build wires in the real implementation. Detection stays in-process (not a network call to a control plane) because it must share the 8 ms budget and must fail open on timeout.
+**Tier 2** — behavioral detection (indirect prompt injection, privilege escalation, chained data-exfiltration, suspicious tool sequencing) — is a closed-source plugin that implements the `Tier2Detector` interface defined in [`detect/tier2.go`](detect/tier2.go). The open-source build passes `nil` here; a private Pro build wires in the real implementation. The program itself is the package [`cli`](cli/cli.go), so such a build is the same program with its detector added: `cli.Run(cli.Build{Tier2: …})` gives it every setting, the record, the console and the subcommands of the open-source build. Detection stays in-process (not a network call to a control plane) because it must share the 8 ms budget and must fail open on timeout.
 
 ---
 

@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -26,13 +26,17 @@ var everySetting = []string{
 const everyBlock = "unauthorized_tool,shell_metacharacters,path_traversal,suspicious_url," +
 	"recursive_loop,token_budget_exceeded,subagent_fanout_explosion"
 
+// build is the build the tests run the command as: the open-source one
+// unless a test sets another.
+var build Build
+
 func runTest(t *testing.T, env map[string]string) (code int, out string) {
 	t.Helper()
 	for _, name := range everySetting {
 		t.Setenv(name, env[name])
 	}
 	var b bytes.Buffer
-	code = testCommand(&b)
+	code = testCommand(&b, build)
 	return code, b.String()
 }
 
@@ -196,7 +200,7 @@ func TestSelfTest_LeavesNoTrace(t *testing.T) {
 // say so.
 func TestSettingProblems_BlockThatDoesNotHold(t *testing.T) {
 	policy := detect.Policy{FailClosedTypes: map[string]struct{}{"path_traversal": {}}}
-	got := settingProblems(policy, []testResult{{name: "x", finding: "path_traversal", outcome: logged}})
+	got := settingProblems(policy, []testResult{{name: "x", finding: "path_traversal", outcome: logged}}, Build{})
 	if len(got) != 1 || !strings.Contains(got[0], "the call went through") {
 		t.Errorf("got %q", got)
 	}

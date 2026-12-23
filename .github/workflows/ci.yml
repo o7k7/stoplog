@@ -18,7 +18,7 @@ jobs:
 
       - name: gofmt
         run: |
-          bad=$(gofmt -l cmd console detect proxy record telemetry transport)
+          bad=$(gofmt -l cli cmd console detect proxy record telemetry transport)
           if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
 
       - name: go vet

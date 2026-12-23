@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"bytes"
@@ -68,7 +68,7 @@ const (
 // testCommand runs the test and prints the report. It returns the exit
 // code: 0 if every setting does what it says, 1 if one doesn't, 2 if the
 // test itself could not run.
-func testCommand(w io.Writer) int {
+func testCommand(w io.Writer, b Build) int {
 	policy := detect.LoadPolicy()
 	problems := append(unreadablePatterns(policy), unreadableLimits()...)
 	problems = append(problems, unreadableLabels()...)
@@ -89,13 +89,13 @@ func testCommand(w io.Writer) int {
 		}
 	}
 
-	results, err := runSelfTest(policy)
+	results, err := runSelfTest(policy, b)
 	if err != nil {
-		fmt.Fprintf(w, "stoplog test could not run: %v\n", err)
+		fmt.Fprintf(w, "%s test could not run: %v\n", b.name(), err)
 		return 2
 	}
-	problems = append(problems, settingProblems(policy, results)...)
-	printReport(w, policy, results, problems, source, fromControlPlane)
+	problems = append(problems, settingProblems(policy, results, b)...)
+	printReport(w, policy, results, problems, source, fromControlPlane, b)
 	if len(problems) > 0 {
 		return 1
 	}
@@ -104,13 +104,13 @@ func testCommand(w io.Writer) int {
 
 // runSelfTest sends each fake call through a proxy built from policy. The
 // first result is an ordinary call, which should get through.
-func runSelfTest(policy detect.Policy) ([]testResult, error) {
+func runSelfTest(policy detect.Policy, b Build) ([]testResult, error) {
 	// The proxy logs every finding; here they are all made up.
 	previous := log.Writer()
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(previous)
 
-	t, err := newSelfTest(policy)
+	t, err := newSelfTest(policy, b)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +258,7 @@ func limitToTry(policy detect.Policy) (limit detect.CallLimit, tool, skip string
 }
 
 // settingProblems lists the settings that don't do what they say.
-func settingProblems(policy detect.Policy, results []testResult) []string {
+func settingProblems(policy detect.Policy, results []testResult, b Build) []string {
 	var problems []string
 	for _, r := range results {
 		if r.finding == "" {
@@ -282,13 +282,13 @@ func settingProblems(policy detect.Policy, results []testResult) []string {
 		}
 	}
 
-	known := knownFindings(policy, results)
+	known := knownFindings(policy, results, b)
 	for _, typ := range slices.Sorted(maps.Keys(policy.FailClosedTypes)) {
 		if !known[typ] {
 			problems = append(problems, fmt.Sprintf("FAIL_CLOSED_TYPES lists %q, but no check in this build reports that. It blocks nothing.", typ))
 		}
 	}
-	if len(policy.RoleGrants) > 0 {
+	if len(policy.RoleGrants) > 0 && !b.uses("AGENT_ROLE_GRANTS") {
 		problems = append(problems, "AGENT_ROLE_GRANTS is set, but this build does not check roles. It limits nothing.")
 	}
 	labelLimits := false
@@ -308,21 +308,21 @@ func settingProblems(policy detect.Policy, results []testResult) []string {
 			problems = append(problems, fmt.Sprintf("CALL_LIMITS limits tools labelled %q, but TOOL_LABELS gives no tool that label. It limits nothing.", l.Label))
 		}
 	}
-	if len(policy.ToolLabels) > 0 && !labelLimits {
+	if len(policy.ToolLabels) > 0 && !labelLimits && !b.uses("TOOL_LABELS") {
 		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels unless CALL_LIMITS names one (\"@changes:20\"). They change nothing.")
 	}
 	problems = append(problems, unknownLabels(policy)...)
-	if len(policy.AllowedAfterOutside) > 0 {
+	if len(policy.AllowedAfterOutside) > 0 && !b.uses("ALLOWED_AFTER_OUTSIDE") {
 		problems = append(problems, "ALLOWED_AFTER_OUTSIDE is set, but this build has no check that it makes an exception to. It changes nothing.")
 	}
-	if policy.StripInjection {
+	if policy.StripInjection && !b.uses("STRIP_INJECTION") {
 		problems = append(problems, "STRIP_INJECTION is on, but this build does not detect injected instructions. It removes nothing.")
 	}
 	return problems
 }
 
 // knownFindings are the finding types this build can report.
-func knownFindings(policy detect.Policy, results []testResult) map[string]bool {
+func knownFindings(policy detect.Policy, results []testResult, b Build) map[string]bool {
 	// No fake call raises these: the first two are about checks that could
 	// not finish, the third is the control plane's doing.
 	known := map[string]bool{"detection_skipped": true, "oversized_tool_call": true, "quarantined_tool": true}
@@ -331,6 +331,11 @@ func knownFindings(policy detect.Policy, results []testResult) map[string]bool {
 	}
 	for _, r := range results {
 		known[r.finding] = true
+	}
+	// What the build's own detection reports. The fake calls don't try
+	// to raise these.
+	for _, typ := range b.Findings {
+		known[typ] = true
 	}
 	return known
 }
@@ -411,7 +416,7 @@ func mistypedLabels(policy detect.Policy) []string {
 	return append(unreadableLabels(), unknownLabels(policy)...)
 }
 
-func printReport(w io.Writer, policy detect.Policy, results []testResult, problems []string, source string, fromControlPlane bool) {
+func printReport(w io.Writer, policy detect.Policy, results []testResult, problems []string, source string, fromControlPlane bool, b Build) {
 	fmt.Fprintf(w, "Trying fake bad calls against %s.\nNothing is sent to your model provider.\n\n", source)
 
 	count := map[outcome]int{}
@@ -450,7 +455,7 @@ func printReport(w io.Writer, policy detect.Policy, results []testResult, proble
 			fmt.Fprintf(w, "  add to the blocking types in your control plane: %s\n", strings.Join(onlyLogged, ", "))
 		} else {
 			all := onlyLogged
-			known := knownFindings(policy, results)
+			known := knownFindings(policy, results, b)
 			for _, typ := range slices.Sorted(maps.Keys(policy.FailClosedTypes)) {
 				if known[typ] && !slices.Contains(all, typ) {
 					all = append(all, typ)
@@ -473,6 +478,10 @@ func printReport(w io.Writer, policy detect.Policy, results []testResult, proble
 	if n := len(policy.ArgPatterns); n > 0 {
 		fmt.Fprintf(w, "Your custom patterns (%d) are loaded but not tried.\n", n)
 	}
+	if len(b.Findings) > 0 {
+		fmt.Fprintf(w, "This build's own detection (%s) took part in every call above, but no fake call here tries to set it off.\n",
+			strings.Join(b.Findings, ", "))
+	}
 }
 
 // selfTest is a running proxy with a fake provider behind it.
@@ -485,7 +494,7 @@ type selfTest struct {
 	sessions int
 }
 
-func newSelfTest(policy detect.Policy) (*selfTest, error) {
+func newSelfTest(policy detect.Policy, b Build) (*selfTest, error) {
 	t := &selfTest{
 		provider: &fakeProvider{},
 		findings: &findingRecorder{},
@@ -499,7 +508,7 @@ func newSelfTest(policy detect.Policy) (*selfTest, error) {
 	}
 	store := detect.NewPolicyStore(policy)
 	cost := detect.NewCostTracker()
-	detector := detect.NewProxyDetector(store, transport.OpenAI, cost, t.findings, nil)
+	detector := detect.NewProxyDetector(store, transport.OpenAI, cost, t.findings, b.Tier2)
 	detector.WatchToolDefinitions(watchToolDefinitions())
 	sink := detect.NewCostSink(cost, store, t.findings)
 	cfg := proxy.Config{
