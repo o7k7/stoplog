@@ -22,6 +22,11 @@ type Config struct {
 	// (the default, and what an empty value means) or BlockWithMessage.
 	// See notice.go.
 	OnBlock string
+	// UserIDKey, when set, makes Stoplog keep a keyed hash of the end
+	// user's id (the X-Stoplog-User header) in place of the id itself, so
+	// that the record says "the same person" without saying who. See
+	// userID in director.go.
+	UserIDKey string
 }
 
 // LoadConfig reads sidecar configuration from the environment.
@@ -60,5 +65,6 @@ func LoadConfig() (Config, error) {
 		Upstream:         upstream,
 		DetectionTimeout: 8 * time.Millisecond,
 		OnBlock:          onBlock,
+		UserIDKey:        os.Getenv("USER_ID_KEY"),
 	}, nil
 }

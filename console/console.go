@@ -147,6 +147,9 @@ type overview struct {
 	Tools        []tool `json:"tools"`
 	Days         []cost `json:"days"`
 	Roles        []cost `json:"roles"`
+	// Users is the tokens used per end user, as the agents named them.
+	// Empty when no agent names its users.
+	Users []cost `json:"users"`
 }
 
 type recordInfo struct {
@@ -173,6 +176,7 @@ type session struct {
 	ID     string    `json:"id"`
 	Parent string    `json:"parent,omitempty"`
 	Role   string    `json:"role,omitempty"`
+	User   string    `json:"user,omitempty"`
 	First  time.Time `json:"first"`
 	Last   time.Time `json:"last"`
 	// ToolCalls counts the calls the model asked for. Flagged and Blocked
@@ -195,7 +199,8 @@ type tool struct {
 	Last     time.Time `json:"last"`
 }
 
-// cost is the tokens used under one name: a day or an agent role.
+// cost is the tokens used under one name: a day, an agent role or an end
+// user.
 type cost struct {
 	Name       string `json:"name"`
 	ModelCalls int    `json:"model_calls"`
@@ -226,6 +231,9 @@ func (s *session) count(e record.Entry) {
 	}
 	if s.Parent == "" {
 		s.Parent = e.Parent
+	}
+	if s.User == "" {
+		s.User = e.User
 	}
 	switch e.Kind {
 	case record.KindToolCall:
@@ -265,6 +273,7 @@ func (h *handler) summarize() overview {
 		Tools:    []tool{},
 		Days:     []cost{},
 		Roles:    []cost{},
+		Users:    []cost{},
 	}
 	if len(entries) > 0 {
 		o.Record.Oldest = &entries[0].Time
@@ -275,6 +284,8 @@ func (h *handler) summarize() overview {
 	toolSessions := map[string]map[string]struct{}{}
 	days := map[string]*cost{}
 	roles := map[string]*cost{}
+	users := map[string]*cost{}
+	namedUser := false
 
 	for _, e := range entries {
 		s := sessions[e.Session]
@@ -324,6 +335,11 @@ func (h *handler) summarize() overview {
 				roles[e.Role] = &cost{Name: e.Role}
 			}
 			roles[e.Role].add(e.Tokens)
+			if users[e.User] == nil {
+				users[e.User] = &cost{Name: e.User}
+			}
+			users[e.User].add(e.Tokens)
+			namedUser = namedUser || e.User != ""
 		}
 	}
 
@@ -372,6 +388,23 @@ func (h *handler) summarize() overview {
 		}
 		return a.Name < b.Name
 	})
+	// Only when some agent names its users: otherwise the one line would
+	// say "nobody" and all the tokens.
+	if namedUser {
+		for _, u := range users {
+			o.Users = append(o.Users, *u)
+		}
+		sort.Slice(o.Users, func(i, j int) bool {
+			a, b := o.Users[i], o.Users[j]
+			if a.Total != b.Total {
+				return a.Total > b.Total
+			}
+			return a.Name < b.Name
+		})
+		if len(o.Users) > maxSessions {
+			o.Users = o.Users[:maxSessions]
+		}
+	}
 	return o
 }
 

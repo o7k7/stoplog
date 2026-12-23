@@ -69,14 +69,47 @@ func through(t *testing.T, d *ProxyDetector, sink *CostSink, history []byte, str
 		defer upstream.Close()
 	}
 	u, _ := url.Parse(upstream.URL)
-	h := proxy.New(proxy.Config{Upstream: u, DetectionTimeout: time.Second}, d, sink, d)
+	h := proxy.New(proxy.Config{Upstream: u, DetectionTimeout: time.Second, UserIDKey: userIDKey}, d, sink, d)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(string(history)))
 	req.Header.Set("X-Stoplog-Session", "s")
 	req.Header.Set("X-Stoplog-Agent-Role", "worker")
+	req.Header.Set("X-Stoplog-User", "anna@example.com")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	return rec.Body.String()
+}
+
+// userIDKey is the proxy's key for hashing user ids in these tests. Empty,
+// as in a deployment that didn't set one, unless a test sets it.
+var userIDKey string
+
+// Every entry says who the agent was working for, as the agent named
+// them, or as a keyed hash when the deployment asked for one.
+func TestRecord_EndUser(t *testing.T) {
+	d, sink, rec := recorded(DefaultPolicy(), false)
+	through(t, d, sink, conversation(0, stepName, stepArgs), false)
+	for _, kind := range []string{record.KindToolCall, record.KindModelCall} {
+		if got := rec.of(kind); len(got) != 1 || got[0].User != "anna@example.com" {
+			t.Errorf("%s: %+v", kind, got)
+		}
+	}
+
+	userIDKey = "a-secret"
+	defer func() { userIDKey = "" }()
+	d, sink, rec = recorded(DefaultPolicy(), false)
+	through(t, d, sink, conversation(0, stepName, stepArgs), true)
+	for _, kind := range []string{record.KindToolCall, record.KindModelCall} {
+		got := rec.of(kind)
+		if len(got) != 1 || !strings.HasPrefix(got[0].User, "u-") || strings.Contains(got[0].User, "anna") {
+			t.Errorf("%s with a key: %+v", kind, got)
+		}
+	}
+	// Argument values are off here, so the address is nowhere in the record.
+	raw, _ := json.Marshal(append(rec.of(record.KindToolCall), rec.of(record.KindModelCall)...))
+	if strings.Contains(string(raw), "anna@example.com") {
+		t.Errorf("the address is in the record: %s", raw)
+	}
 }
 
 func TestRecord_ToolCallFromAnAnswer(t *testing.T) {

@@ -115,6 +115,9 @@ func main() {
 
 	log.Printf("Stoplog %s listening on %s, forwarding to %s", buildVersion(), cfg.ListenAddr, cfg.Upstream)
 	log.Print(recordCfg.describe())
+	if cfg.UserIDKey != "" {
+		log.Print("end users are recorded as keyed hashes of the ids the agents send (USER_ID_KEY)")
+	}
 	if cfg.OnBlock == proxy.BlockWithMessage {
 		log.Print("a block is answered with a message the agent can carry on from, not with an error (ON_BLOCK=message)")
 	}

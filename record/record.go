@@ -55,6 +55,10 @@ type Entry struct {
 	Session string `json:"session"`
 	Parent  string `json:"parent,omitempty"`
 	Role    string `json:"role,omitempty"`
+	// User is the end user the agent was working for, as the agent named
+	// them (X-Stoplog-User), or a keyed hash of that name when the
+	// deployment asked for one. Stoplog can't check it.
+	User string `json:"user,omitempty"`
 
 	Tool   string `json:"tool,omitempty"`
 	CallID string `json:"call_id,omitempty"`

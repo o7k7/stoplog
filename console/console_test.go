@@ -134,7 +134,7 @@ func TestOverview_AnEmptyRecordStillAnswersWithLists(t *testing.T) {
 		t.Fatalf("status %d", w.Code)
 	}
 	// The page loops over these; null would break it.
-	for _, list := range []string{`"sessions":[]`, `"tools":[]`, `"days":[]`, `"roles":[]`, `"listen":"127.0.0.1:8888"`} {
+	for _, list := range []string{`"sessions":[]`, `"tools":[]`, `"days":[]`, `"roles":[]`, `"users":[]`, `"listen":"127.0.0.1:8888"`} {
 		if !strings.Contains(w.Body.String(), list) {
 			t.Errorf("answer lacks %s: %s", list, w.Body)
 		}
@@ -284,5 +284,38 @@ func TestPage_NeverBuildsHTMLFromText(t *testing.T) {
 		if strings.Contains(string(page), banned) {
 			t.Errorf("index.html has %s", banned)
 		}
+	}
+}
+
+// When agents say who they work for, sessions carry the user and tokens
+// are counted per user. When none does, there is no such list.
+func TestOverview_EndUsers(t *testing.T) {
+	if o := (&handler{src: sample(), loc: time.UTC}).summarize(); len(o.Users) != 0 {
+		t.Errorf("users without any agent naming one: %+v", o.Users)
+	}
+
+	as := func(user string, e record.Entry) record.Entry { e.User = user; return e }
+	entries := []record.Entry{
+		at(0, as("anna", modelCall("a", "support", 100, 10))),
+		at(1, as("anna", toolCall("a", "lookup_order", record.Allowed))),
+		at(2, as("ben", modelCall("b", "support", 1000, 200))),
+		at(3, as("anna", modelCall("c", "support", 50, 5))),
+		at(4, modelCall("d", "batch", 7, 3)),
+	}
+	o := (&handler{src: fixed{entries: entries}, loc: time.UTC}).summarize()
+	want := []cost{
+		{Name: "ben", ModelCalls: 1, Input: 1000, Output: 200, Total: 1200},
+		{Name: "anna", ModelCalls: 2, Input: 150, Output: 15, Total: 165},
+		{Name: "", ModelCalls: 1, Input: 7, Output: 3, Total: 10},
+	}
+	if !reflect.DeepEqual(o.Users, want) {
+		t.Errorf("users = %+v, want %+v", o.Users, want)
+	}
+	users := map[string]string{}
+	for _, s := range o.Sessions {
+		users[s.ID] = s.User
+	}
+	if !reflect.DeepEqual(users, map[string]string{"a": "anna", "b": "ben", "c": "anna", "d": ""}) {
+		t.Errorf("session users: %v", users)
 	}
 }

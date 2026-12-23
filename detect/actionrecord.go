@@ -82,6 +82,7 @@ func (p *ProxyDetector) entry(req *http.Request, sessionID, kind string, finding
 		Session:  sessionID,
 		Parent:   parentSessionIDFromRequest(req),
 		Role:     roleFromRequest(req),
+		User:     userFromRequest(req),
 		Decision: record.Allowed,
 	}
 	if len(findings) > 0 {
