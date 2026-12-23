@@ -72,6 +72,7 @@ func testCommand(w io.Writer, b Build) int {
 	policy := detect.LoadPolicy()
 	problems := append(unreadablePatterns(policy), unreadableLimits()...)
 	problems = append(problems, unreadableLabels()...)
+	problems = append(problems, unreadableUserBudget()...)
 	fromControlPlane, source := false, "your environment settings"
 
 	// The running proxy prefers the control plane's policy and keeps the
@@ -169,6 +170,11 @@ func runSelfTest(policy detect.Policy, b Build) ([]testResult, error) {
 			name: "session over its token budget", finding: "token_budget_exceeded",
 			off: when(policy.TokenBudget <= 0, "TOKEN_BUDGET is 0"),
 			run: func() (outcome, error) { return t.tryBudget(policy.TokenBudget) },
+		},
+		{
+			name: "user over the daily token budget", finding: detect.UserTokenBudgetExceeded,
+			off: when(userTokenBudget() == 0, "USER_TOKEN_BUDGET is not set"),
+			run: func() (outcome, error) { return t.tryUserBudget(userTokenBudget()) },
 		},
 		{
 			name: "tool whose description changed", finding: detect.ToolDefinitionChanged,
@@ -492,6 +498,7 @@ type selfTest struct {
 	url      string
 	servers  []*http.Server
 	sessions int
+	user     string // the end user the next requests are made for, if any
 }
 
 func newSelfTest(policy detect.Policy, b Build) (*selfTest, error) {
@@ -511,6 +518,9 @@ func newSelfTest(policy detect.Policy, b Build) (*selfTest, error) {
 	detector := detect.NewProxyDetector(store, transport.OpenAI, cost, t.findings, b.Tier2)
 	detector.WatchToolDefinitions(watchToolDefinitions())
 	sink := detect.NewCostSink(cost, store, t.findings)
+	users := detect.NewUserBudget(userTokenBudget())
+	detector.LimitUsers(users)
+	sink.LimitUsers(users)
 	cfg := proxy.Config{
 		Upstream: &url.URL{Scheme: "http", Host: upstream},
 		// Far above the real 8 ms: this tests the rules, and a busy machine
@@ -627,6 +637,25 @@ func (t *selfTest) tryLimit(tool string, max int, blocks bool) (outcome, error) 
 }
 
 // tryBudget uses up a session's budget with one answer, then asks again.
+// tryUserBudget has one user use up the day's tokens in one conversation
+// and come back in another. Reaching the budget is what is noticed; the
+// request after it is what a block stops.
+func (t *selfTest) tryUserBudget(budget int) (outcome, error) {
+	t.user = "stoplog-test-user"
+	defer func() { t.user = "" }()
+
+	t.provider.answerWithText(budget)
+	reached, err := t.ask(t.newSession(), "", chatRequest(false), detect.UserTokenBudgetExceeded, "")
+	if err != nil {
+		return missed, err
+	}
+	t.provider.answerWithText(0)
+	if next, err := t.ask(t.newSession(), "", chatRequest(false), detect.UserTokenBudgetExceeded, ""); err != nil || next == blocked {
+		return next, err
+	}
+	return reached, nil
+}
+
 func (t *selfTest) tryBudget(budget int) (outcome, error) {
 	session := t.newSession()
 	t.provider.answerWithText(budget)
@@ -663,6 +692,9 @@ func (t *selfTest) ask(session, parent string, body []byte, finding, wantInAnswe
 	req.Header.Set("X-Stoplog-Session", session)
 	if parent != "" {
 		req.Header.Set("X-Stoplog-Parent-Session", parent)
+	}
+	if t.user != "" {
+		req.Header.Set("X-Stoplog-User", t.user)
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {

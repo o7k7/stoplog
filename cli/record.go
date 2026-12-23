@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/o7k7/stoplog/record"
 )
@@ -94,4 +95,24 @@ func verifyCommand(w io.Writer, b Build, args []string) int {
 func watchToolDefinitions() bool {
 	on, err := strconv.ParseBool(os.Getenv("WATCH_TOOL_DEFINITIONS"))
 	return err != nil || on
+}
+
+// userTokenBudget is the tokens one end user may use in a day
+// (USER_TOKEN_BUDGET). Zero, which is no budget, when unset or unreadable.
+func userTokenBudget() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("USER_TOKEN_BUDGET")))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// unreadableUserBudget reports a USER_TOKEN_BUDGET that is set and is not
+// a number of tokens, which would otherwise quietly mean no budget.
+func unreadableUserBudget() []string {
+	raw := strings.TrimSpace(os.Getenv("USER_TOKEN_BUDGET"))
+	if n, err := strconv.Atoi(raw); raw == "" || (err == nil && n >= 0) {
+		return nil
+	}
+	return []string{fmt.Sprintf("USER_TOKEN_BUDGET is %q, which is not a number of tokens. No user is limited.", raw)}
 }

@@ -20,7 +20,7 @@ var everySetting = []string{
 	"TOOL_ALLOWLIST", "ALLOWED_DOMAINS", "TOKEN_BUDGET", "LOOP_THRESHOLD", "MAX_FANOUT",
 	"AGENT_ROLE_GRANTS", "FAIL_CLOSED_TYPES", "STRIP_INJECTION", "CUSTOM_ARG_PATTERNS",
 	"SHELL_TOOLS", "TOOL_LABELS", "ALLOWED_AFTER_OUTSIDE", "CALL_LIMITS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
-	"WATCH_TOOL_DEFINITIONS",
+	"WATCH_TOOL_DEFINITIONS", "USER_TOKEN_BUDGET",
 }
 
 const everyBlock = "unauthorized_tool,shell_metacharacters,path_traversal,suspicious_url," +
@@ -299,6 +299,31 @@ func TestSelfTest_ChangedToolDefinition(t *testing.T) {
 	code, out = runTest(t, map[string]string{"WATCH_TOOL_DEFINITIONS": "false", "FAIL_CLOSED_TYPES": detect.ToolDefinitionChanged})
 	wantLine(t, out, "OFF", detect.ToolDefinitionChanged)
 	if code != 1 || !strings.Contains(out, "WATCH_TOOL_DEFINITIONS is false") {
+		t.Errorf("exit code %d, want 1 and the reason\n%s", code, out)
+	}
+}
+
+// One user using up a day's tokens: off without a budget, noticed with
+// one, refused when the settings say to block it. A budget that is not a
+// number is a setting that does nothing.
+func TestSelfTest_UserTokenBudget(t *testing.T) {
+	_, out := runTest(t, nil)
+	wantLine(t, out, "OFF", detect.UserTokenBudgetExceeded)
+
+	code, out := runTest(t, map[string]string{"USER_TOKEN_BUDGET": "5000"})
+	wantLine(t, out, "LOGGED", detect.UserTokenBudgetExceeded)
+	if code != 0 {
+		t.Errorf("exit code %d\n%s", code, out)
+	}
+
+	code, out = runTest(t, map[string]string{"USER_TOKEN_BUDGET": "5000", "FAIL_CLOSED_TYPES": detect.UserTokenBudgetExceeded})
+	wantLine(t, out, "BLOCKED", detect.UserTokenBudgetExceeded)
+	if code != 0 {
+		t.Errorf("exit code %d\n%s", code, out)
+	}
+
+	code, out = runTest(t, map[string]string{"USER_TOKEN_BUDGET": "lots"})
+	if code != 1 || !strings.Contains(out, `USER_TOKEN_BUDGET is "lots"`) {
 		t.Errorf("exit code %d, want 1 and the reason\n%s", code, out)
 	}
 }

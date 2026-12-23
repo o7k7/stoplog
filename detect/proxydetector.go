@@ -39,6 +39,10 @@ type ProxyDetector struct {
 	// tools notices a changed tool definition (see toolwatch.go). Nil
 	// when that check is turned off.
 	tools *ToolWatch
+
+	// users is the token budget per end user and day (see userbudget.go).
+	// Nil when there is none.
+	users *UserBudget
 }
 
 // tier2 may be nil, in which case the sidecar runs tier1 checks only —
@@ -61,6 +65,12 @@ func NewProxyDetector(policy *PolicyStore, provider transport.Provider, cost *Co
 		tools:    NewToolWatch(),
 	}
 }
+
+// LimitUsers makes the detector refuse, when the policy blocks on
+// UserTokenBudgetExceeded, the requests of a user who has used b up. Give
+// the same budget to the CostSink, which is what counts. Set it before
+// the proxy starts serving.
+func (p *ProxyDetector) LimitUsers(b *UserBudget) { p.users = b }
 
 // WatchToolDefinitions turns the check for changed tool definitions on or
 // off. It is on unless turned off. Set it before the proxy starts serving.
@@ -90,6 +100,16 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 			Type: "token_budget_exceeded", Severity: SeverityHigh, SessionID: sessionID,
 			Detail: "session already over budget from prior responses",
 		})
+	}
+
+	// The same for a user who has used up the day's tokens, in whatever
+	// session they come back. Reaching the budget was reported when it
+	// happened (see CostSink), so this is not reported again; it is what a
+	// block rests on.
+	if used, over := p.users.Used(userFromRequest(req)); over {
+		f := p.users.finding(sessionID, used)
+		f.Replayed = true
+		findings = append(findings, f)
 	}
 
 	if parent != "" {
