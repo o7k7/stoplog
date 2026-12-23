@@ -48,6 +48,7 @@ All checks run in-process — no network call, no data leaves your environment.
 | `subagent_fanout_explosion` | Parent session spawns more than N child sessions | `MAX_FANOUT` |
 | `call_limit_exceeded` | A session makes more calls than its limit to one tool, to the tools with a label, or to tools altogether | `CALL_LIMITS` |
 | `token_budget_exceeded` | Session's cumulative token usage crosses the budget | `TOKEN_BUDGET` |
+| `tool_definition_changed` | A request offers the model a tool under a known name with a description or parameters Stoplog has not seen for it | `WATCH_TOOL_DEFINITIONS` |
 | `quarantined_tool` | Tool on the auto-quarantine list (control plane only) | — |
 | `detection_skipped` | A check ran out of its 8 ms budget, so that request or response went through unchecked (or was refused, if listed in `FAIL_CLOSED_TYPES`) | — |
 | `oversized_tool_call` | A streamed tool call grew past 4 MB before it was complete, so its arguments could not be checked | — |
@@ -62,6 +63,21 @@ FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 ```
 
 `call_limit_exceeded` counts actions where `token_budget_exceeded` counts cost: a refund, a bulk email or a deploy is an expensive mistake that uses few tokens. With the type in `FAIL_CLOSED_TYPES`, the call that would go over the limit is stopped in the model's answer, before your agent can run it. Without it, the call is reported once your agent has made it.
+
+#### When a tool's definition changes
+
+Every request tells the model which tools it has: their names, a description of each and their parameters. You looked at those once. When a tool server is updated, or an unpinned package pulls a new version, the description the model reads can change without anyone looking again, and a description is an instruction to the model. Stoplog remembers every definition it has seen and reports a new one under a known name:
+
+```
+[medium/tool_definition_changed] tool=send_email detail="its description changed since Stoplog first saw this tool 3 days ago, new definition 9c1b4e07"
+```
+
+- **It reports once per change,** says whether the description, the parameters or both changed, and never quotes the description.
+- **With the type in `FAIL_CLOSED_TYPES`,** a request that carries a changed definition is refused, so the model never reads it. The definition Stoplog saw first stays the one that counts until Stoplog is restarted.
+- **A tool that is new altogether is not reported.** `TOOL_ALLOWLIST` decides whether it may be called.
+- **What it knows is kept in memory.** A change made while Stoplog was not running is not noticed.
+- **It sees the definition a request states,** never what the tool does behind it.
+- A tool whose description changes on every request, because a date or a name is written into it, is reported seven times and then left alone. `WATCH_TOOL_DEFINITIONS=false` turns the check off.
 
 #### What a blocked agent gets
 
@@ -206,6 +222,9 @@ CUSTOM_ARG_PATTERNS=ssn_leak:high:\d{3}-\d{2}-\d{4};api_key:critical:sk-[a-zA-Z0
 
 # Blocking  (fail-open by default; list finding types to make fail-closed)
 FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
+
+# Report a tool whose description or parameters changed since Stoplog first saw it  (on by default)
+WATCH_TOOL_DEFINITIONS=true
 
 # What the agent gets on a block  (error = an API error, the default; message = an ordinary answer that says why)
 ON_BLOCK=error

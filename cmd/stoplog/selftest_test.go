@@ -20,6 +20,7 @@ var everySetting = []string{
 	"TOOL_ALLOWLIST", "ALLOWED_DOMAINS", "TOKEN_BUDGET", "LOOP_THRESHOLD", "MAX_FANOUT",
 	"AGENT_ROLE_GRANTS", "FAIL_CLOSED_TYPES", "STRIP_INJECTION", "CUSTOM_ARG_PATTERNS",
 	"SHELL_TOOLS", "TOOL_LABELS", "ALLOWED_AFTER_OUTSIDE", "CALL_LIMITS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
+	"WATCH_TOOL_DEFINITIONS",
 }
 
 const everyBlock = "unauthorized_tool,shell_metacharacters,path_traversal,suspicious_url," +
@@ -271,5 +272,29 @@ func TestMistypedLabels(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A tool offered again with another description: noticed by default,
+// refused when the settings say to block it, and not looked for when the
+// check is turned off.
+func TestSelfTest_ChangedToolDefinition(t *testing.T) {
+	code, out := runTest(t, nil)
+	wantLine(t, out, "LOGGED", detect.ToolDefinitionChanged)
+	if code != 0 {
+		t.Errorf("exit code %d\n%s", code, out)
+	}
+
+	code, out = runTest(t, map[string]string{"FAIL_CLOSED_TYPES": detect.ToolDefinitionChanged})
+	wantLine(t, out, "BLOCKED", detect.ToolDefinitionChanged)
+	if code != 0 {
+		t.Errorf("exit code %d\n%s", code, out)
+	}
+
+	// Blocking a check that is off is a setting that does nothing.
+	code, out = runTest(t, map[string]string{"WATCH_TOOL_DEFINITIONS": "false", "FAIL_CLOSED_TYPES": detect.ToolDefinitionChanged})
+	wantLine(t, out, "OFF", detect.ToolDefinitionChanged)
+	if code != 1 || !strings.Contains(out, "WATCH_TOOL_DEFINITIONS is false") {
+		t.Errorf("exit code %d, want 1 and the reason\n%s", code, out)
 	}
 }
