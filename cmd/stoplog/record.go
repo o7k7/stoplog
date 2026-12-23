@@ -87,3 +87,11 @@ func verifyCommand(w io.Writer, args []string) int {
 	fmt.Fprintln(w, "This shows that no line was changed or removed in between. It can't show whether the newest lines were cut off.")
 	return 0
 }
+
+// watchToolDefinitions reports whether Stoplog looks for tools whose
+// definition changed (see detect.ToolWatch). It does unless
+// WATCH_TOOL_DEFINITIONS says false.
+func watchToolDefinitions() bool {
+	on, err := strconv.ParseBool(os.Getenv("WATCH_TOOL_DEFINITIONS"))
+	return err != nil || on
+}

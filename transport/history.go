@@ -19,6 +19,14 @@ import (
 type History struct {
 	Calls []ToolCall
 
+	// Tools and Functions are the request's raw "tools" and legacy
+	// "functions" values: the tools it offers to the model. They are kept
+	// raw because most requests repeat the list of the one before, and
+	// whoever reads them can tell that from the bytes without taking them
+	// apart (see ExtractToolDefinitions).
+	Tools     json.RawMessage
+	Functions json.RawMessage
+
 	results     []rawItem
 	resultsDone bool
 	resultsOut  []ToolResult
@@ -87,8 +95,10 @@ type contentBlock struct {
 func ExtractHistory(body []byte) (*History, error) {
 	h := &History{}
 	var doc struct {
-		Messages []historyMessage `json:"messages"`
-		Input    json.RawMessage  `json:"input"`
+		Messages  []historyMessage `json:"messages"`
+		Input     json.RawMessage  `json:"input"`
+		Tools     json.RawMessage  `json:"tools"`
+		Functions json.RawMessage  `json:"functions"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		// A type mismatch still leaves every other field decoded (the
@@ -99,6 +109,8 @@ func ExtractHistory(body []byte) (*History, error) {
 			return h, err
 		}
 	}
+
+	h.Tools, h.Functions = doc.Tools, doc.Functions
 
 	seq := 0
 	next := func() int { seq++; return seq }

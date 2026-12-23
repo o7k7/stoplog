@@ -35,6 +35,10 @@ type ProxyDetector struct {
 	recorder     ActionRecorder
 	recordValues bool
 	answered     *CallMemo
+
+	// tools notices a changed tool definition (see toolwatch.go). Nil
+	// when that check is turned off.
+	tools *ToolWatch
 }
 
 // tier2 may be nil, in which case the sidecar runs tier1 checks only —
@@ -54,6 +58,17 @@ func NewProxyDetector(policy *PolicyStore, provider transport.Provider, cost *Co
 		reporter: reporter,
 		recorder: noRecord{},
 		answered: NewCallMemo(),
+		tools:    NewToolWatch(),
+	}
+}
+
+// WatchToolDefinitions turns the check for changed tool definitions on or
+// off. It is on unless turned off. Set it before the proxy starts serving.
+func (p *ProxyDetector) WatchToolDefinitions(on bool) {
+	if !on {
+		p.tools = nil
+	} else if p.tools == nil {
+		p.tools = NewToolWatch()
 	}
 }
 
@@ -95,6 +110,17 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 		// One parse serves tier1 and tier2. A body that isn't JSON yields
 		// an empty history, which is the same as nothing to check.
 		hist, _ := transport.ExtractHistory(body)
+
+		// The tools this request offers to the model, against the
+		// definitions seen before.
+		changed := p.tools.Check(sessionID, isBlocking(policy, ToolDefinitionChanged), hist.Tools, hist.Functions)
+		findings = append(findings, changed...)
+		for _, f := range changed {
+			if !f.Replayed {
+				loose = append(loose, f)
+			}
+		}
+
 		calls := hist.Calls
 		now := time.Now()
 		for i := range calls {
