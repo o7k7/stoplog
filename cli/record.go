@@ -1,4 +1,4 @@
-package main
+package cli
 
 import (
 	"fmt"
@@ -55,18 +55,18 @@ func (c recordConfig) describe() string {
 // verifyCommand checks the record in a directory, RECORD_DIR unless one is
 // given. It returns the exit code: 0 if the record holds together, 1 if it
 // doesn't, 2 if it could not be read.
-func verifyCommand(w io.Writer, args []string) int {
+func verifyCommand(w io.Writer, b Build, args []string) int {
 	dir := os.Getenv("RECORD_DIR")
 	if len(args) > 0 {
 		dir = args[0]
 	}
 	if dir == "" {
-		fmt.Fprintln(w, "stoplog verify: set RECORD_DIR, or name the directory: stoplog verify <directory>")
+		fmt.Fprintf(w, "%[1]s verify: set RECORD_DIR, or name the directory: %[1]s verify <directory>\n", b.name())
 		return 2
 	}
 	check, err := record.Verify(dir)
 	if err != nil {
-		fmt.Fprintf(w, "stoplog verify could not read the record: %v\n", err)
+		fmt.Fprintf(w, "%s verify could not read the record: %v\n", b.name(), err)
 		return 2
 	}
 	if check.Problem != "" {
