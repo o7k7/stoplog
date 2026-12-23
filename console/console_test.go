@@ -319,3 +319,31 @@ func TestOverview_EndUsers(t *testing.T) {
 		t.Errorf("session users: %v", users)
 	}
 }
+
+// With a budget per user, the page gets the budget and what each user
+// has used of it today.
+func TestOverview_UserBudget(t *testing.T) {
+	as := func(user string, e record.Entry) record.Entry { e.User = user; return e }
+	entries := []record.Entry{
+		at(-24*60, as("anna", modelCall("old", "support", 900, 100))), // yesterday
+		at(0, as("anna", modelCall("a", "support", 100, 10))),
+		at(1, as("anna", modelCall("b", "support", 50, 5))),
+		at(2, as("ben", modelCall("c", "support", 7, 3))),
+	}
+	h := &handler{src: fixed{entries: entries}, loc: time.UTC, info: Info{UserBudget: 150},
+		clock: func() time.Time { return noon.Add(3 * time.Hour) }}
+	o := h.summarize()
+	if o.UserBudget != 150 {
+		t.Errorf("budget %d", o.UserBudget)
+	}
+	today := map[string]int{}
+	for _, u := range o.Users {
+		today[u.Name] = u.Today
+	}
+	if !reflect.DeepEqual(today, map[string]int{"anna": 165, "ben": 10}) {
+		t.Errorf("used today: %v", today)
+	}
+	if o.Users[0].Name != "anna" || o.Users[0].Total != 1165 {
+		t.Errorf("anna over the whole record: %+v", o.Users[0])
+	}
+}

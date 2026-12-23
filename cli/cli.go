@@ -122,6 +122,7 @@ Stoplog is configured with environment variables. The most common ones:
   FAIL_CLOSED_TYPES  finding types that block the request instead of only reporting
   ON_BLOCK           what the agent gets on a block: "error" (default) or "message"
   TOKEN_BUDGET       tokens a session may use
+  USER_TOKEN_BUDGET  tokens one end user (X-Stoplog-User) may use in a day
   EVENTS_FILE        file to append findings to, one JSON object per line
   RECORD_DIR         directory to keep the record of every agent action in
   CONSOLE_ADDR       address of the page that shows the record (default 127.0.0.1:8889, "off" for none)
@@ -178,6 +179,18 @@ func Run(b Build) {
 	detector.RecordTo(recorder, recordCfg.argumentValues)
 	sink.RecordTo(recorder)
 
+	// The token budget per end user and day. What the record's files say
+	// each user has used today is counted again, so that a restart does
+	// not hand every user a fresh budget.
+	users := detect.NewUserBudget(userTokenBudget())
+	for _, e := range recorder.Entries() {
+		if e.Kind == record.KindModelCall && e.Tokens != nil {
+			users.Add(e.User, e.Tokens.Total, e.Time)
+		}
+	}
+	detector.LimitUsers(users)
+	sink.LimitUsers(users)
+
 	// A control-plane-edited policy (web console) overrides the env-loaded
 	// one once fetched; a failed/absent fetch leaves env defaults in place.
 	detect.PollPolicy(context.Background(), policy, telemetryCfg.Endpoint, telemetryCfg.APIKey)
@@ -197,6 +210,12 @@ func Run(b Build) {
 	if cfg.UserIDKey != "" {
 		log.Print("end users are recorded as keyed hashes of the ids the agents send (USER_ID_KEY)")
 	}
+	if users.Limit() > 0 {
+		log.Printf("each end user may use %d tokens a day (USER_TOKEN_BUDGET); a request without X-Stoplog-User counts for nobody", users.Limit())
+	}
+	for _, problem := range unreadableUserBudget() {
+		log.Printf("warning: %s", problem)
+	}
 	if cfg.OnBlock == proxy.BlockWithMessage {
 		log.Print("a block is answered with a message the agent can carry on from, not with an error (ON_BLOCK=message)")
 	}
@@ -210,6 +229,7 @@ func Run(b Build) {
 		RecordDir:      recordCfg.Dir,
 		ArgumentValues: recordCfg.argumentValues,
 		RetentionDays:  recordCfg.RetentionDays,
+		UserBudget:     users.Limit(),
 		Labels:         func(tool string) []string { return knownLabels(policy.Get(), tool) },
 		LocalOnly:      console.IsLocalAddr(consoleAddr()),
 	}))

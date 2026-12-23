@@ -47,6 +47,9 @@ type Info struct {
 	// RetentionDays is how long the record's files are kept. Zero keeps
 	// them all.
 	RetentionDays int
+	// UserBudget is the tokens one end user may use in a day. Zero when
+	// there is no such budget.
+	UserBudget int
 	// Labels returns what a tool is said to do (see detect.ToolLabelNames),
 	// or nothing for a tool without labels. May be nil.
 	Labels func(tool string) []string
@@ -73,6 +76,16 @@ type handler struct {
 	files http.Handler
 	// loc is the time zone days are counted in.
 	loc *time.Location
+	// clock is the time, for telling which day is today. Nil means the
+	// real one.
+	clock func() time.Time
+}
+
+func (h *handler) now() time.Time {
+	if h.clock != nil {
+		return h.clock()
+	}
+	return time.Now()
 }
 
 // Handler serves the console.
@@ -150,6 +163,9 @@ type overview struct {
 	// Users is the tokens used per end user, as the agents named them.
 	// Empty when no agent names its users.
 	Users []cost `json:"users"`
+	// UserBudget is the tokens one user may use in a day, zero when there
+	// is no such budget. A user's Today is what counts against it.
+	UserBudget int `json:"user_budget"`
 }
 
 type recordInfo struct {
@@ -207,6 +223,9 @@ type cost struct {
 	Input      int    `json:"input"`
 	Output     int    `json:"output"`
 	Total      int    `json:"total"`
+	// Today is the part of Total used on the current day. Filled for
+	// users only.
+	Today int `json:"today,omitempty"`
 }
 
 func (c *cost) add(t *record.Tokens) {
@@ -274,6 +293,8 @@ func (h *handler) summarize() overview {
 		Days:     []cost{},
 		Roles:    []cost{},
 		Users:    []cost{},
+
+		UserBudget: h.info.UserBudget,
 	}
 	if len(entries) > 0 {
 		o.Record.Oldest = &entries[0].Time
@@ -286,6 +307,7 @@ func (h *handler) summarize() overview {
 	roles := map[string]*cost{}
 	users := map[string]*cost{}
 	namedUser := false
+	today := h.now().In(h.loc).Format("2006-01-02")
 
 	for _, e := range entries {
 		s := sessions[e.Session]
@@ -339,6 +361,9 @@ func (h *handler) summarize() overview {
 				users[e.User] = &cost{Name: e.User}
 			}
 			users[e.User].add(e.Tokens)
+			if e.Tokens != nil && day == today {
+				users[e.User].Today += e.Tokens.Total
+			}
 			namedUser = namedUser || e.User != ""
 		}
 	}

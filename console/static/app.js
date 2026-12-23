@@ -387,8 +387,21 @@
       costRows(o.roles, function (name) { return name || 'none given'; }, most(o.roles))));
     if (o.users.length) {
       $view.appendChild(el('h2', { text: 'By user' }));
-      $view.appendChild(table(heads('User'),
-        costRows(o.users, function (name) { return name || 'none given'; }, most(o.users))));
+      var userHeads = heads('User');
+      var userRows = costRows(o.users, function (name) { return name || 'none given'; }, most(o.users));
+      if (o.user_budget > 0) {
+        // What each user has used of today's budget, after the name.
+        userHeads.splice(1, 0, { text: 'Today, of ' + n(o.user_budget), cls: 'num' });
+        o.users.forEach(function (u, i) {
+          var over = u.name && u.today >= o.user_budget;
+          userRows[i].insertBefore(el('td', {
+            class: 'num' + (over ? ' stopped' : (u.today ? '' : ' dim')),
+            text: u.name ? n(u.today) : '\u2013',
+            title: over ? 'This user has used up today\u2019s budget.' : null
+          }), userRows[i].children[1]);
+        });
+      }
+      $view.appendChild(table(userHeads, userRows));
       $view.appendChild(el('p', { class: 'note after', text: 'A user is whoever the agent says it is working for, in the X-Stoplog-User header. Stoplog can\u2019t check that.' }));
     }
     $view.appendChild(el('p', { class: 'note', text: 'Token counts are the ones the provider reports. A streamed answer has them only when the request asks the provider to include usage.' }));

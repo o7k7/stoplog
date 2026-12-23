@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/o7k7/stoplog/record"
 )
@@ -20,6 +21,7 @@ type CostSink struct {
 	policy   *PolicyStore
 	reporter Reporter
 	recorder ActionRecorder
+	users    *UserBudget
 }
 
 func NewCostSink(cost *CostTracker, policy *PolicyStore, reporter Reporter) *CostSink {
@@ -59,9 +61,32 @@ func (s *CostSink) Capture(req *http.Request, body []byte) {
 		return
 	}
 	findings := s.cost.CheckTokenUsage(sessionID, u.total(), s.policy.Get().TokenBudget)
+
+	// The user's budget for the day. Reaching it is reported once, in the
+	// session that got there, and written to the record with the user.
+	if user := userFromRequest(req); s.users.Add(user, u.total(), time.Now()) {
+		used, _ := s.users.Used(user)
+		f := s.users.finding(sessionID, used)
+		findings = append(findings, f)
+		s.recorder.Add(record.Entry{
+			Kind:     record.KindFinding,
+			Session:  sessionID,
+			Parent:   parentSessionIDFromRequest(req),
+			Role:     roleFromRequest(req),
+			User:     user,
+			Decision: record.Flagged,
+			Findings: []record.Finding{{Type: f.Type, Severity: string(f.Severity), Detail: f.Detail}},
+		})
+	}
 	logFindings(findings)
 	s.reporter.Report(findings)
 }
+
+// LimitUsers makes the sink count every answer's tokens against the end
+// user's budget for the day. Give the same budget to the ProxyDetector,
+// which is what refuses a user who is over it. Set it before the proxy
+// starts serving.
+func (s *CostSink) LimitUsers(b *UserBudget) { s.users = b }
 
 // usage unifies the token-count field names of Chat Completions
 // (prompt/completion/total), the Responses API (input/output/total) and

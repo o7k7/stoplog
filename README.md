@@ -48,6 +48,7 @@ All checks run in-process — no network call, no data leaves your environment.
 | `subagent_fanout_explosion` | Parent session spawns more than N child sessions | `MAX_FANOUT` |
 | `call_limit_exceeded` | A session makes more calls than its limit to one tool, to the tools with a label, or to tools altogether | `CALL_LIMITS` |
 | `token_budget_exceeded` | Session's cumulative token usage crosses the budget | `TOKEN_BUDGET` |
+| `user_token_budget_exceeded` | One end user (`X-Stoplog-User`) has used the tokens a user may use in a day, across all their sessions | `USER_TOKEN_BUDGET` |
 | `tool_definition_changed` | A request offers the model a tool under a known name with a description or parameters Stoplog has not seen for it | `WATCH_TOOL_DEFINITIONS` |
 | `quarantined_tool` | Tool on the auto-quarantine list (control plane only) | — |
 | `detection_skipped` | A check ran out of its 8 ms budget, so that request or response went through unchecked (or was refused, if listed in `FAIL_CLOSED_TYPES`) | — |
@@ -63,6 +64,24 @@ FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 ```
 
 `call_limit_exceeded` counts actions where `token_budget_exceeded` counts cost: a refund, a bulk email or a deploy is an expensive mistake that uses few tokens. With the type in `FAIL_CLOSED_TYPES`, the call that would go over the limit is stopped in the model's answer, before your agent can run it. Without it, the call is reported once your agent has made it.
+
+#### A budget per user
+
+`TOKEN_BUDGET` stops one conversation that costs too much. It does not stop one person who opens conversation after conversation, or whose agent is stuck retrying: the free-tier user who uses up what everyone shares.
+
+```bash
+USER_TOKEN_BUDGET=50000
+FAIL_CLOSED_TYPES=user_token_budget_exceeded
+```
+
+Every answer's tokens are counted for the user your agent names in `X-Stoplog-User`, across all of that user's sessions, for one calendar day. The answer that takes a user to the budget is reported once as `user_token_budget_exceeded`. With the type in `FAIL_CLOSED_TYPES`, that user's next requests are refused until midnight, before they reach the provider; with `ON_BLOCK=message` the user gets a text saying so instead of an error.
+
+- **One budget for every user.** There are no exceptions per user or per plan yet.
+- **A request without the header belongs to no user** and is not counted. Stoplog can't check the name either: the budget holds against your users, not against an agent that makes names up.
+- **It is checked before a request, and counted after an answer,** so the request that goes over is the last one let through, not the first one refused.
+- **The day is the calendar day where Stoplog runs** (UTC in the container image).
+- **Counts are kept in memory.** With `RECORD_DIR` set, the day's use is read back from the record at the start, so a restart does not hand everyone a fresh budget. Without it, it does.
+- The console's Tokens page shows what each user has used of today's budget.
 
 #### When a tool's definition changes
 
@@ -223,6 +242,9 @@ CUSTOM_ARG_PATTERNS=ssn_leak:high:\d{3}-\d{2}-\d{4};api_key:critical:sk-[a-zA-Z0
 # Blocking  (fail-open by default; list finding types to make fail-closed)
 FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 
+# Tokens one end user (X-Stoplog-User) may use in a day, across all their sessions  (unset = no budget)
+USER_TOKEN_BUDGET=50000
+
 # Report a tool whose description or parameters changed since Stoplog first saw it  (on by default)
 WATCH_TOOL_DEFINITIONS=true
 
@@ -278,7 +300,7 @@ Stoplog serves a page that shows the record, at <http://127.0.0.1:8889> unless `
 
 - **Sessions:** every session with its agent role, its tool calls, and how many were flagged or blocked. A session opens into its calls in order, each with its argument names and sizes and, where a check reported or stopped it, the reason.
 - **Tools:** every tool your agents called, how often, in how many sessions, when last, and what `TOOL_LABELS` says it does.
-- **Tokens:** tokens per day, per agent role and, when your agent sends `X-Stoplog-User`, per user, as the provider reported them.
+- **Tokens:** tokens per day, per agent role and, when your agent sends `X-Stoplog-User`, per user, as the provider reported them. With `USER_TOKEN_BUDGET` set, also what each user has used of today's budget.
 - **Suggestions:** settings worked out from the record, ready to copy. See below.
 
 The page reads the record every five seconds. It only reads: no setting or policy can be changed from it.
