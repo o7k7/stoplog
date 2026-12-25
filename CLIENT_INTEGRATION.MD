@@ -109,7 +109,12 @@ dropped and the stream ends with an error event instead, so the tool call
 never reaches your agent. The official SDKs raise it like any API error:
 `openai.APIError` (OpenAI, Python and Node), `anthropic.APIStatusError`
 (Anthropic Python) or `anthropic.APIError` (Anthropic Node). The message
-contains `request blocked by Stoplog policy`.
+contains `request blocked by Stoplog policy`. The error's body has
+`"type": "stoplog_policy_block"` and `"code": "permission_denied"`; the
+code is there so that a client which decides from an error's fields
+whether to send the request again (the Vercel AI SDK does) does not.
+What each of the clients Stoplog is checked with raises is listed in
+[docs/compatibility.md](docs/compatibility.md).
 
 The sidecar always talks to your client uncompressed (it drops your
 `Accept-Encoding` and negotiates compression with the provider itself), so

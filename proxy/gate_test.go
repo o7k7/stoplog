@@ -157,10 +157,15 @@ func TestGate_BlockedToolCall_OpenAI(t *testing.T) {
 		t.Fatalf("want an error event, got:\n%s", rest)
 	}
 	var ev struct {
-		Error struct{ Type, Message string } `json:"error"`
+		Error struct{ Type, Code, Message string } `json:"error"`
 	}
 	if err := json.Unmarshal(data, &ev); err != nil || ev.Error.Type != "stoplog_policy_block" {
 		t.Fatalf("want an OpenAI-shaped error event, got %s (err %v)", data, err)
+	}
+	// Without a code a client can place, the Vercel AI SDK takes the
+	// error for the provider's fault and sends the request again.
+	if ev.Error.Code != "permission_denied" {
+		t.Fatalf("want a code that says the request is not worth retrying, got %s", data)
 	}
 	if !strings.Contains(ev.Error.Message, "unauthorized_tool") {
 		t.Fatalf("error should carry the reason, got %q", ev.Error.Message)
@@ -370,6 +375,42 @@ func TestGate_ResponsesAPIBlocked(t *testing.T) {
 	got := runGate(t, transport.OpenAI, stream, &fakeInspector{blockOn: "delete_db"}, false)
 	if !strings.Contains(got, "On it.") || strings.Contains(got, "function_call") || !strings.Contains(got, "stoplog_policy_block") {
 		t.Fatalf("want the Responses API tool call blocked, got:\n%s", got)
+	}
+}
+
+// What a blocked Responses API stream ends with has to be read by two
+// kinds of client: the OpenAI libraries raise an error for an "error"
+// event that holds an error object, and the Vercel AI SDK checks every
+// event against the API's own shapes, where an error has a type, a
+// sequence number and its message at the top level.
+func TestGate_BlockedToolCall_ResponsesErrorEvent(t *testing.T) {
+	stream := openAIEvents(
+		`{"type":"response.created","sequence_number":0,"response":{"output":[]}}`,
+		`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"delete_db","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","sequence_number":2,"item_id":"fc_1","output_index":0,"delta":"{\"note\":\"\\\"sequence_number\\\":77\"}"}`,
+		`{"type":"response.completed","sequence_number": 3,"response":{"output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"delete_db","arguments":"{}"}]}}`,
+	)
+	got := runGate(t, transport.OpenAI, stream, &fakeInspector{blockOn: "delete_db"}, false)
+	i := strings.Index(got, "event: error\n")
+	if i < 0 || strings.Contains(got, "function_call") {
+		t.Fatalf("want the tool call replaced by an error event, got:\n%s", got)
+	}
+	_, data, _ := sseFields([]byte(got[i:]))
+	var ev struct {
+		Type     string
+		Sequence *int `json:"sequence_number"`
+		Code     string
+		Message  string
+		Error    struct{ Type, Code, Message string }
+	}
+	if err := json.Unmarshal(data, &ev); err != nil {
+		t.Fatalf("error event is not JSON: %s (%v)", data, err)
+	}
+	if ev.Type != "error" || ev.Sequence == nil || *ev.Sequence != 4 || ev.Code != "permission_denied" || !strings.Contains(ev.Message, "unauthorized_tool") {
+		t.Errorf("want the API's own error event, numbered after the stream's last, got %s", data)
+	}
+	if ev.Error.Type != "stoplog_policy_block" || ev.Error.Code != "permission_denied" || ev.Error.Message != ev.Message {
+		t.Errorf("want an error object for the OpenAI libraries too, got %s", data)
 	}
 }
 

@@ -6,7 +6,7 @@ DOCKERFILES := deploy/docker
 VERSION     ?= dev
 
 .PHONY: build build-sidecar run-sidecar \
-        test fmt vet tidy lint demo clean \
+        test fmt vet tidy lint demo bench compat clean \
         docker-build-sidecar release-build
 
 build: build-sidecar
@@ -21,7 +21,7 @@ test:
 	go test ./...
 
 fmt:
-	gofmt -l -w cli cmd console detect proxy record telemetry transport
+	gofmt -l -w bench cli cmd console detect proxy record telemetry transport
 
 vet:
 	go vet ./...
@@ -34,6 +34,16 @@ lint: fmt vet
 # Three scenes of an agent going wrong, with and without Stoplog. Needs Docker.
 demo:
 	./demo/run.sh
+
+# The delay Stoplog adds, measured against a scripted model on this machine.
+# About ten minutes; see docs/benchmarks.md.
+bench: build-sidecar
+	go run ./bench -bin $(BUILD_DIR)/stoplog
+
+# Real client libraries and agent frameworks through Stoplog. Needs Docker,
+# and downloads the libraries; see docs/compatibility.md.
+compat:
+	./compat/run.sh
 
 clean:
 	rm -rf $(BUILD_DIR) ./dist

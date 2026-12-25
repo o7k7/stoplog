@@ -100,7 +100,7 @@ Every request tells the model which tools it has: their names, a description of 
 
 #### What a blocked agent gets
 
-By default a block is an API error: a `403` with `"type": "stoplog_policy_block"`, or an error event in a stream. Your SDK raises it, and an agent that doesn't catch it stops there.
+By default a block is an API error: a `403` with `"type": "stoplog_policy_block"` and `"code": "permission_denied"`, or an error event in a stream. Your SDK raises it, and an agent that doesn't catch it stops there.
 
 ```bash
 ON_BLOCK=message
@@ -347,6 +347,27 @@ Stoplog then keeps a keyed hash of each id (`u-3f9a…`) in place of the id itse
 
 ---
 
+## What it costs, and what it works with
+
+**About half a millisecond per request.** With 100 and with 1,000 agents sending at once, Stoplog added 0.5 ms until the first word of an answer (1.2 ms for the slowest 1%) and about 0.1 ms to each streamed chunk. It used 0.2 processor cores and 60 MB for 100 agents.
+
+The time grows with the conversation: 3 ms for a request of 200 kB, and at about 1 MB the 8 ms a check may take run out, so that such a request can pass unchecked unless `detection_skipped` is set to block. [How this was measured, the full tables and what they do not cover](docs/benchmarks.md); `make bench` repeats it on your machine.
+
+**Checked with the clients people build agents with.** Each is run against Stoplog with its real library: answers arrive, tokens are counted, tool calls are recorded, and a call that is not allowed does not run.
+
+| Client | APIs |
+|---|---|
+| OpenAI library (Python, Node) | Chat Completions, Responses |
+| Anthropic library (Python, Node) | Messages |
+| LangGraph | Chat Completions, Messages |
+| CrewAI | Chat Completions |
+| OpenAI Agents SDK | Responses, Chat Completions |
+| Vercel AI SDK | Responses, Chat Completions |
+
+[Versions, what each client raises on a block, and what is not checked](docs/compatibility.md); `make compat` repeats it.
+
+---
+
 ## How it works
 
 ```
@@ -372,7 +393,7 @@ Three extension points, all implemented by `detect.ProxyDetector`:
 
 2. **Response path** (`Inspect`) — the one place a tool call can be inspected *before* the agent executes it. Scoped to pure-function checks (allowlist, arg scanning, quarantine) that are safe to run twice. Non-streaming responses are checked whole.
 
-3. **Streaming responses** — text streams through with no added delay. Once a tool call starts, its events are held back until the stream ends, assembled, and run through the same `Inspect` (an agent can't execute a tool call before its arguments are complete, so this costs it nothing). A blocked call never reaches the agent: it gets an SSE error event instead, which the OpenAI and Anthropic SDKs raise as an API error, or with `ON_BLOCK=message` a text that says why, after which the stream ends normally. The stream is also tapped asynchronously (sliding 256 KB window) so token usage is credited to the session.
+3. **Streaming responses** — text streams through chunk by chunk, each about 0.1 ms later than without Stoplog. Once a tool call starts, its events are held back until the stream ends, assembled, and run through the same `Inspect` (an agent can't execute a tool call before its arguments are complete, so this costs it nothing). A blocked call never reaches the agent: it gets an SSE error event instead, which the OpenAI and Anthropic SDKs raise as an API error, or with `ON_BLOCK=message` a text that says why, after which the stream ends normally. The stream is also tapped asynchronously (sliding 256 KB window) so token usage is credited to the session.
 
 Both response paths read OpenAI Chat Completions (`tool_calls` and legacy `function_call`), the OpenAI Responses API (client-side `*_call` items such as `function_call`, `local_shell_call`, `computer_call`, `custom_tool_call`), and Anthropic Messages (`tool_use`). The format is recognized from the response itself, so an OpenAI-compatible gateway in front of either provider works too. Tool calls the provider executes itself (web search, code interpreter, hosted MCP) are not checked: by the time they reach the sidecar they have already run.
 
@@ -398,6 +419,8 @@ This repo contains **Tier 1** only — the commodity checks every deployment nee
 make build          # ./bin/stoplog
 make test           # go test ./...
 make lint           # gofmt + go vet
+make bench          # the delay Stoplog adds, measured on this machine
+make compat         # real client libraries through Stoplog (needs Docker)
 make docker-build-sidecar
 make release-build VERSION=v0.1.0   # every release archive, into ./dist
 ```
