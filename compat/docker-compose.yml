@@ -1,0 +1,102 @@
+# The compatibility checks: a scripted model, four Stoplogs in front of it
+# (for OpenAI's and for Anthropic's API, each answering a block with an
+# error and with a message), and one container per client library or
+# framework. Start it with ./run.sh.
+#
+# The network has no way out: the clients can reach the scripted model and
+# the Stoplogs and nothing else, so no check can end up asking a real
+# provider, and no framework can report home.
+name: stoplog-compat
+
+x-stoplog: &stoplog
+  image: stoplog-compat
+  pull_policy: never
+  networks: [compat]
+  depends_on: [model]
+
+x-settings: &settings
+  UPSTREAM_URL: http://model:8000
+  # One tool is allowed. The model also asks for another, and that is set
+  # to block.
+  TOOL_ALLOWLIST: lookup_invoice
+  FAIL_CLOSED_TYPES: unauthorized_tool
+  # The checks read what Stoplog recorded from its console's API.
+  CONSOLE_ADDR: ":8889"
+
+x-client: &client
+  networks: [compat]
+  depends_on: [model, stoplog-openai, stoplog-openai-message, stoplog-anthropic, stoplog-anthropic-message]
+
+services:
+  model:
+    image: python:3.12-slim
+    command: ["python", "-u", "/model.py"]
+    volumes:
+      - ./model.py:/model.py:ro
+    networks:
+      compat:
+        # Stoplog takes an upstream with "anthropic" in its name for
+        # Anthropic's API.
+        aliases: [anthropic-model]
+
+  stoplog-openai:
+    <<: *stoplog
+    build:
+      context: ..
+      dockerfile: deploy/docker/sidecar.Dockerfile
+      args:
+        VERSION: ${STOPLOG_VERSION:-dev}
+    environment:
+      <<: *settings
+
+  stoplog-openai-message:
+    <<: *stoplog
+    environment:
+      <<: *settings
+      ON_BLOCK: message
+
+  stoplog-anthropic:
+    <<: *stoplog
+    environment:
+      <<: *settings
+      UPSTREAM_URL: http://anthropic-model:8000
+
+  stoplog-anthropic-message:
+    <<: *stoplog
+    environment:
+      <<: *settings
+      UPSTREAM_URL: http://anthropic-model:8000
+      ON_BLOCK: message
+
+  libraries:
+    <<: *client
+    build: {context: python, args: {REQUIREMENTS: requirements-libraries.txt}}
+    command: ["sh", "-c", "python check_openai.py && python check_anthropic.py"]
+
+  langgraph:
+    <<: *client
+    build: {context: python, args: {REQUIREMENTS: requirements-langgraph.txt}}
+    command: ["python", "check_langgraph.py"]
+
+  crewai:
+    <<: *client
+    build: {context: python, args: {REQUIREMENTS: requirements-crewai.txt}}
+    command: ["python", "check_crewai.py"]
+    environment:
+      CREWAI_DISABLE_TELEMETRY: "true"
+      CREWAI_TRACING_ENABLED: "false"
+      OTEL_SDK_DISABLED: "true"
+
+  agents:
+    <<: *client
+    build: {context: python, args: {REQUIREMENTS: requirements-agents.txt}}
+    command: ["python", "check_agents.py"]
+
+  node:
+    <<: *client
+    build: {context: node}
+    command: ["sh", "-c", "node check_openai.mjs && node check_anthropic.mjs && node check_ai_sdk.mjs"]
+
+networks:
+  compat:
+    internal: true

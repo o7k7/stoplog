@@ -18,7 +18,7 @@ jobs:
 
       - name: gofmt
         run: |
-          bad=$(gofmt -l cli cmd console detect proxy record telemetry transport)
+          bad=$(gofmt -l bench cli cmd console detect proxy record telemetry transport)
           if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
 
       - name: go vet
@@ -41,6 +41,13 @@ jobs:
 
       - name: go test -race
         run: go test -race -count=1 ./...
+
+      # A short run of the load test, so that it keeps working. The numbers
+      # of a shared CI machine say nothing; see docs/benchmarks.md.
+      - name: run the load test briefly
+        run: |
+          go build -o bin/stoplog ./cmd/stoplog
+          go run ./bench -streams 20 -sizes 20 -requests 2 -rounds 1
 
   # The demo checks its own results, so running it is an end-to-end test:
   # the real OpenAI client library, through Stoplog built from this commit.

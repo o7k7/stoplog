@@ -263,7 +263,7 @@ func (g *toolCallGate) check() bool {
 // that says what was stopped, whenever such an ending can be built for it
 // (see messageEvents).
 func (g *toolCallGate) block(reason error) {
-	ending := sseBlockEvent(g.blockFormat(), reason)
+	ending := sseBlockEvent(g.blockFormat(), reason, nextSequence(g.held.Bytes()))
 	if g.cfg.OnBlock == BlockWithMessage {
 		if events, ok := messageEvents(g.asm.Format(), g.held.Bytes(), answerNotice(reason), g.sentText); ok {
 			ending = events
@@ -302,21 +302,54 @@ func (g *toolCallGate) blockFormat() transport.StreamFormat {
 // sseBlockEvent is the in-stream counterpart of blockedBody: headers (and
 // any text already streamed) have gone out by the time a tool call can be
 // checked, so a block has to be an error event rather than a 403. Shaped
-// the way each API reports a mid-stream error, so SDKs raise it: Anthropic
-// an error event; OpenAI (Chat Completions and Responses alike) a data
-// event with an "error" object.
-func sseBlockEvent(format transport.StreamFormat, reason error) []byte {
-	if format == transport.FormatAnthropic {
-		data, _ := json.Marshal(map[string]any{
-			"type": "error",
-			"error": map[string]string{
-				"type":    "stoplog_policy_block",
-				"message": blockMessage(reason),
-			},
-		})
-		return append(append([]byte("event: error\ndata: "), data...), "\n\n"...)
+// the way each API reports a mid-stream error, so SDKs raise it:
+//
+//   - Anthropic: an "error" event with a type and an error object.
+//   - Chat Completions: a data event holding an "error" object.
+//   - Responses: an "error" event that is both of the shapes in use: the
+//     fields at the top level (the API's own, and what the Vercel AI SDK
+//     validates a stream against), and an "error" object as well (what the
+//     OpenAI libraries raise an API error for). sequence continues the
+//     stream's own numbering.
+func sseBlockEvent(format transport.StreamFormat, reason error, sequence int) []byte {
+	var event string
+	var payload map[string]any
+	switch format {
+	case transport.FormatAnthropic:
+		event = "event: error\n"
+		payload = map[string]any{"type": "error", "error": map[string]string{
+			"type":    "stoplog_policy_block",
+			"message": blockMessage(reason),
+		}}
+	case transport.FormatResponses:
+		event = "event: error\n"
+		payload = blockedError(reason)
+		payload["error"] = blockedError(reason)
+		payload["type"] = "error"
+		payload["sequence_number"] = sequence
+	default:
+		payload = map[string]any{"error": blockedError(reason)}
 	}
-	return append(append([]byte("data: "), blockedBody(reason)...), "\n\n"...)
+	data, _ := json.Marshal(payload)
+	return append(append([]byte(event+"data: "), data...), "\n\n"...)
+}
+
+// nextSequence is the number the event after held would carry in a
+// Responses API stream, whose events are numbered: one more than the last
+// number in held, or 0 if there is none. (The key can't appear unescaped
+// inside a JSON string, so the last match is an event's own field.)
+func nextSequence(held []byte) int {
+	const key = `"sequence_number":`
+	i := bytes.LastIndex(held, []byte(key))
+	if i < 0 {
+		return 0
+	}
+	rest := bytes.TrimLeft(held[i+len(key):], " ")
+	n := 0
+	for j := 0; j < len(rest) && j < 9 && rest[j] >= '0' && rest[j] <= '9'; j++ {
+		n = n*10 + int(rest[j]-'0')
+	}
+	return n + 1
 }
 
 // sseEventLen finds the first complete SSE event in b: an event ends at a

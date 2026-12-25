@@ -1,0 +1,25 @@
+name: Compatibility
+
+# Real client libraries and agent frameworks through Stoplog built from
+# the commit: see docs/compatibility.md. It downloads about 2 GB of
+# libraries, so it runs only when something they could notice has changed,
+# or when started by hand.
+on:
+  pull_request:
+    paths:
+      - "proxy/**"
+      - "transport/**"
+      - "detect/**"
+      - "compat/**"
+      - "deploy/docker/**"
+      - ".github/workflows/compat.yml"
+  workflow_dispatch:
+
+jobs:
+  clients:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: run every client through Stoplog
+        run: ./compat/run.sh

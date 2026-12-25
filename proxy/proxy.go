@@ -32,12 +32,34 @@ func New(cfg Config, detector Detector, sink Sink, respDetector ResponseDetector
 
 	provider := transport.DetectProvider(cfg.Upstream.Host)
 	rp := &httputil.ReverseProxy{
+		Transport:      upstreamTransport(),
 		Director:       newDirector(cfg),
 		ModifyResponse: newResponseModifier(cfg, provider, respDetector, sink),
 		ErrorHandler:   newErrorHandler(),
 	}
 
 	return &handler{cfg: cfg, detector: detector, proxy: rp}
+}
+
+// maxIdleUpstream is how many open connections to the provider are kept
+// for the next request.
+const maxIdleUpstream = 1024
+
+// upstreamTransport is Go's default transport with room for more idle
+// connections. The default keeps two per host, and the sidecar has one
+// host: with more than two agents at work, most requests to a provider
+// reached over HTTP/1.1 would open a connection of their own, and pay a
+// TLS handshake for it. (Over HTTP/2, which OpenAI's and Anthropic's own
+// APIs speak, one connection carries every request either way.)
+func upstreamTransport() http.RoundTripper {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	t := base.Clone()
+	t.MaxIdleConns = maxIdleUpstream
+	t.MaxIdleConnsPerHost = maxIdleUpstream
+	return t
 }
 
 type handler struct {
@@ -127,13 +149,23 @@ func writeBlocked(w http.ResponseWriter, reason error) {
 // response.go) — from the agent's point of view the two should be
 // indistinguishable.
 func blockedBody(reason error) []byte {
-	body, _ := json.Marshal(map[string]any{
-		"error": map[string]string{
-			"message": blockMessage(reason),
-			"type":    "stoplog_policy_block",
-		},
-	})
+	body, _ := json.Marshal(map[string]any{"error": blockedError(reason)})
 	return body
+}
+
+// blockedError is the error object every block carries. The type is
+// Stoplog's own, for an agent that wants to tell a block from any other
+// error. The code is for clients that decide from an error's fields
+// whether to send the request again: an error they can't place they take
+// for the provider's fault and retry (the Vercel AI SDK does, three times
+// over), and a block is not worth retrying.
+func blockedError(reason error) map[string]any {
+	return map[string]any{
+		"message": blockMessage(reason),
+		"type":    "stoplog_policy_block",
+		"code":    "permission_denied",
+		"param":   nil,
+	}
 }
 
 // blockMessage is the human-readable reason every kind of block carries:

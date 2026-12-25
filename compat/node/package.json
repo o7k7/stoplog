@@ -1,0 +1,11 @@
+{
+  "name": "stoplog-compat",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.144",
+    "@anthropic-ai/sdk": "1.25.0",
+    "ai": "7.1.20",
+    "openai": "7.82.1"
+  }
+}
