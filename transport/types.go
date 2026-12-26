@@ -39,6 +39,13 @@ type ToolCall struct {
 	// two can be put back in the order they happened. Zero when the call
 	// came from somewhere without a history (a response body).
 	Seq int
+	// Key identifies the call within its session across requests, when
+	// whoever read the history has worked that out (see detect.CallKeys).
+	Key string
+	// Known marks a call from the part of a conversation that an earlier
+	// request of the same session carried unchanged, and that was not
+	// read again: it has its ID, Name, Seq and Key, and no Arguments.
+	Known bool
 }
 
 // ExtractToolCalls pulls every tool call out of a chat/messages request
@@ -63,6 +70,9 @@ type ToolResult struct {
 	Content string
 	// Seq orders results and tool calls together; see ToolCall.Seq.
 	Seq int
+	// Key and Known are as on ToolCall. A known result has no Content.
+	Key   string
+	Known bool
 }
 
 // ExtractToolResults pulls every tool result out of a chat/messages request

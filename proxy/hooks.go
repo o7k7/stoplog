@@ -15,7 +15,7 @@ const (
 	CtxRole                        // X-Stoplog-Agent-Role
 	CtxUser                        // X-Stoplog-User, cleaned and, with Config.UserIDKey, hashed
 
-	ctxStreamRequested // request body asked for "stream": true
+	ctxStreamRequested // a *streamAsk: whether the request body asked for "stream": true
 )
 
 // Detector performs synchronous, rule-based checks on an outgoing request.

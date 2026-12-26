@@ -80,9 +80,9 @@ func main() {
 			direct, through := &times{}, &times{}
 			u := use{agents: n, kind: kind}
 			for r := 0; r < *rounds; r++ {
-				direct.add(l.measure(modelURL, kind, n, *requests, *size<<10, cycle))
+				direct.add(l.measure(modelURL, kind, n, *requests, *size<<10, cycle, nil))
 				before, conns := s.cpu(), opened.Load()
-				t := l.measure(s.url, kind, n, *requests, *size<<10, cycle)
+				t := l.measure(s.url, kind, n, *requests, *size<<10, cycle, func() { u.first.add(s.logged()) })
 				u.cpu += s.cpu() - before
 				u.conns += opened.Load() - conns
 				through.add(t)
@@ -93,7 +93,7 @@ func main() {
 				}
 			}
 			u.seconds, u.requests, u.errors = through.Seconds, through.Requests, through.Errors+direct.Errors
-			u.skipped, u.findings, u.other = s.logged()
+			u.later.add(s.logged())
 			u.memory = s.peakMemory()
 			uses = append(uses, u)
 			switch kind {
@@ -109,11 +109,13 @@ func main() {
 	}
 
 	fmt.Print("\n## What Stoplog used\n\n")
-	fmt.Println("| Agents | Kind of answer | Requests a second | CPU cores in use | Most memory | Connections opened to the model | Checks skipped | Findings | Errors |")
-	fmt.Println("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	fmt.Println("| Agents | Kind of answer | Requests a second | CPU cores in use | Most memory | Connections opened to the model | Checks skipped: first requests | Checks skipped: later requests | Findings | Errors |")
+	fmt.Println("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, u := range uses {
-		fmt.Printf("| %d | %s | %.0f | %.2f | %d MB | %d for %d requests | %d | %d | %d |\n", u.agents, u.kind, float64(u.requests)/u.seconds, u.cpu/u.seconds, u.memory>>20,
-			u.conns, u.requests+u.agents**rounds, u.skipped, u.findings, u.errors+u.other)
+		firsts := u.agents * *rounds
+		fmt.Printf("| %d | %s | %.0f | %.2f | %d MB | %d for %d requests | %d of %d | %d of %d | %d | %d |\n", u.agents, u.kind, float64(u.requests)/u.seconds, u.cpu/u.seconds, u.memory>>20,
+			u.conns, u.requests+firsts, u.first.skipped, firsts, u.later.skipped, u.requests,
+			u.first.findings+u.later.findings, u.errors+u.first.other+u.later.other)
 	}
 
 	// By size of the request.
@@ -122,16 +124,18 @@ func main() {
 	}
 	const agents = 100
 	fmt.Printf("\n## By size of the request (%d agents at once, streamed answers)\n\n", agents)
-	fmt.Println("| Request | Measured | Direct, median | Direct, slowest 1% | Through Stoplog, median | Through Stoplog, slowest 1% | Added, median | Added, slowest 1% | Checks skipped |")
-	fmt.Println("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	fmt.Println("| Request | Measured | Direct, median | Direct, slowest 1% | Through Stoplog, median | Through Stoplog, slowest 1% | Added, median | Added, slowest 1% | Checks skipped: first requests | Checks skipped: later requests |")
+	fmt.Println("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, kb := range ints(*sizes) {
 		direct, through := &times{}, &times{}
+		var first, later logCount
 		for r := 0; r < *rounds; r++ {
-			direct.add(l.measure(modelURL, kindText, agents, *requests, kb<<10, cycle))
-			through.add(l.measure(s.url, kindText, agents, *requests, kb<<10, cycle))
+			direct.add(l.measure(modelURL, kindText, agents, *requests, kb<<10, cycle, nil))
+			through.add(l.measure(s.url, kindText, agents, *requests, kb<<10, cycle, func() { first.add(s.logged()) }))
+			later.add(s.logged())
 		}
-		skipped, _, _ := s.logged()
-		fmt.Printf("| %d kB | Until the first word %s | %d of %d |\n", kb, cells(direct.First, through.First), skipped, through.Requests+agents**rounds)
+		fmt.Printf("| %d kB | Until the first word %s | %d of %d | %d of %d |\n", kb, cells(direct.First, through.First),
+			first.skipped, agents**rounds, later.skipped, through.Requests)
 	}
 }
 
@@ -145,9 +149,9 @@ type use struct {
 	cpu      float64 // seconds of processor time
 	memory   int64   // the most memory in use so far, in bytes
 	conns    int64   // connections it opened to the model
-	skipped  int     // checks that did not finish in their time
-	findings int
-	other    int // anything else Stoplog logged
+	// What Stoplog logged while the agents sent their first request, in
+	// which it meets a whole conversation at once, and after that.
+	first, later logCount
 }
 
 func row(agents int, what string, direct, through []int64) {
@@ -268,10 +272,26 @@ func (s *stoplog) stop() {
 	}
 }
 
+// logCount is what Stoplog wrote to its log over some time.
+type logCount struct {
+	skipped  int // checks that did not finish in their time
+	findings int
+	other    int // anything else
+}
+
+func (c *logCount) add(skipped, findings, other int) {
+	c.skipped += skipped
+	c.findings += findings
+	c.other += other
+}
+
 // logged counts what Stoplog has written to its log since the last call:
 // checks it skipped because they did not finish in their time, findings,
 // and anything else (an error forwarding a request, for example).
 func (s *stoplog) logged() (skipped, findings, other int) {
+	// A line is written when the request is let through, which is before
+	// the answer is back; give the last ones a moment to be in the file.
+	time.Sleep(50 * time.Millisecond)
 	b, err := os.ReadFile(s.logPath)
 	if err != nil || int64(len(b)) < s.logRead {
 		return

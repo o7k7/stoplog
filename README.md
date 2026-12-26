@@ -117,7 +117,7 @@ With `ON_BLOCK=message` a block is an ordinary answer instead: an assistant mess
 - **A refused request is answered the same way:** a session over its token budget or caught in a loop gets the message as the model's answer, and the request never reaches the provider.
 - **Your agent sees no error,** so look for `[Stoplog]` in an answer, or at the record and the console, to know that a block happened.
 
-Two of the types are about the limits of checking itself. Add `detection_skipped` to refuse traffic a check could not finish in time, instead of letting it through: without it, a request made large enough is a request that is not checked. A streamed tool call too large to hold is refused whenever any argument finding (or `oversized_tool_call` itself) is fail-closed.
+Two of the types are about the limits of checking itself. Add `detection_skipped` to refuse traffic a check could not finish in time, instead of letting it through: without it, a conversation that is already very long when Stoplog first meets it is not checked on that request. A streamed tool call too large to hold is refused whenever any argument finding (or `oversized_tool_call` itself) is fail-closed.
 
 ---
 
@@ -248,6 +248,9 @@ USER_TOKEN_BUDGET=50000
 # Report a tool whose description or parameters changed since Stoplog first saw it  (on by default)
 WATCH_TOOL_DEFINITIONS=true
 
+# Read every request's whole conversation again, as Stoplog did up to v0.12.0  (off by default; the decisions are the same either way)
+REREAD_HISTORY=false
+
 # What the agent gets on a block  (error = an API error, the default; message = an ordinary answer that says why)
 ON_BLOCK=error
 
@@ -349,9 +352,9 @@ Stoplog then keeps a keyed hash of each id (`u-3f9a…`) in place of the id itse
 
 ## What it costs, and what it works with
 
-**About half a millisecond per request.** With 100 and with 1,000 agents sending at once, Stoplog added 0.5 ms until the first word of an answer (1.2 ms for the slowest 1%) and about 0.1 ms to each streamed chunk. It used 0.2 processor cores and 60 MB for 100 agents.
+**About a quarter of a millisecond per request.** With 100 and with 1,000 agents sending at once, Stoplog added 0.2 to 0.3 ms until the first word of an answer (0.4 to 0.8 ms for the slowest 1%) and about 0.1 ms to each streamed chunk. It used 0.2 processor cores and 60 to 70 MB for 100 agents.
 
-The time grows with the conversation: 3 ms for a request of 200 kB, and at about 1 MB the 8 ms a check may take run out, so that such a request can pass unchecked unless `detection_skipped` is set to block. [How this was measured, the full tables and what they do not cover](docs/benchmarks.md); `make bench` repeats it on your machine.
+A long conversation costs hardly more than a short one, because only what a request adds to it is read: 0.4 ms for a conversation of 200 kB and 0.9 ms for 1 MB. The exception is the first request of a conversation that is already long, when Stoplog is started in the middle of it or the policy has changed: from about 650 kB on, that one check does not finish in its 8 ms, and the request passes unchecked unless `detection_skipped` is set to block. [How this was measured, the full tables and what they do not cover](docs/benchmarks.md); `make bench` repeats it on your machine.
 
 **Checked with the clients people build agents with.** Each is run against Stoplog with its real library: answers arrive, tokens are counted, tool calls are recorded, and a call that is not allowed does not run.
 
@@ -389,7 +392,7 @@ streaming response  │  text events ──► straight through       │◄─�
 
 Three extension points, all implemented by `detect.ProxyDetector`:
 
-1. **Request path** (`Detect`) — runs before forwarding, bounded by 8 ms. Sees tool calls echoed back as conversation history. This is inherently forensic for already-executed calls; it prevents the *next* call when a session is over budget or looping. Every request carries the whole conversation again, so each tool call is counted and reported once per session, the first time it appears; a call that is blocking stays blocking for as long as it is in the history. Chat Completions, Responses API and Anthropic Messages requests are all read, including messages whose content is a list of parts (images).
+1. **Request path** (`Detect`) — runs before forwarding, bounded by 8 ms. Sees tool calls echoed back as conversation history. This is inherently forensic for already-executed calls; it prevents the *next* call when a session is over budget or looping. Every request carries the whole conversation again, so each tool call is counted and reported once per session, the first time it appears; a call that is blocking stays blocking for as long as it is in the history. Only what a request adds to its conversation is read: Stoplog keeps a hash of each message it has read and what it found there, so a check takes the same time however long the conversation has become (`REREAD_HISTORY=true` reads everything every time, as Stoplog did up to v0.12.0). Chat Completions, Responses API and Anthropic Messages requests are all read, including messages whose content is a list of parts (images).
 
 2. **Response path** (`Inspect`) — the one place a tool call can be inspected *before* the agent executes it. Scoped to pure-function checks (allowlist, arg scanning, quarantine) that are safe to run twice. Non-streaming responses are checked whole.
 

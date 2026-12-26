@@ -3,12 +3,12 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/o7k7/stoplog/transport"
 )
@@ -26,18 +26,34 @@ func isStreamingResponse(resp *http.Response) bool {
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		return true
 	}
-	streamed, _ := resp.Request.Context().Value(ctxStreamRequested).(bool)
-	return streamed
+	ask, _ := resp.Request.Context().Value(ctxStreamRequested).(*streamAsk)
+	return ask != nil && ask.asked()
+}
+
+// streamAsk answers whether a request's body asks for a streamed response
+// ("stream": true). It looks the first time it is asked, which for most
+// requests is never: a response that says it is a stream needs no second
+// opinion, and looking means going through the whole body.
+type streamAsk struct {
+	once sync.Once
+	body []byte
+	yes  bool
+}
+
+func (s *streamAsk) asked() bool {
+	s.once.Do(func() {
+		s.yes = requestsStream(s.body)
+		s.body = nil
+	})
+	return s.yes
 }
 
 // requestsStream reports whether a request body asks for a streamed
-// response ("stream": true, exact key, as the SDKs send it).
+// response ("stream": true, exact key, as the SDKs send it). The body is
+// stepped through, not decoded (see transport.TopLevel).
 func requestsStream(body []byte) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
-		return false
-	}
-	return string(fields["stream"]) == "true"
+	v, ok := transport.TopLevel(body, "stream")
+	return ok && string(v) == "true"
 }
 
 // newResponseModifier builds httputil.ReverseProxy's ModifyResponse hook.
