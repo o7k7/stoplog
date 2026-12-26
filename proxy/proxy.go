@@ -82,9 +82,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = stashStoplogHeaders(r, h.cfg.UserIDKey)
 	body := snapshotBody(r)
 	r = withConversationSession(r, body)
-	if requestsStream(body) {
-		r = r.WithContext(context.WithValue(r.Context(), ctxStreamRequested, true))
-	}
+	r = r.WithContext(context.WithValue(r.Context(), ctxStreamRequested, &streamAsk{body: body}))
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.cfg.DetectionTimeout)
 	defer cancel()

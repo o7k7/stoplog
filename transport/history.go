@@ -34,6 +34,11 @@ type History struct {
 	user     []json.RawMessage
 	userDone bool
 	userOut  string
+
+	// whole is set on a History that holds only the new part of a
+	// conversation (see ExtractNewHistory): the body it was read from,
+	// for the one thing that still needs all of it.
+	whole []byte
 }
 
 type rawItem struct {
@@ -113,65 +118,79 @@ func ExtractHistory(body []byte) (*History, error) {
 	h.Tools, h.Functions = doc.Tools, doc.Functions
 
 	seq := 0
-	next := func() int { seq++; return seq }
-
-	for _, m := range doc.Messages {
-		for _, tc := range m.ToolCalls {
-			h.Calls = append(h.Calls, ToolCall{
-				ID:        tc.ID,
-				Name:      tc.Function.Name,
-				Arguments: argumentText(tc.Function.Arguments),
-				Seq:       next(),
-			})
-		}
-		if m.FunctionCall != nil {
-			h.Calls = append(h.Calls, ToolCall{
-				Name:      m.FunctionCall.Name,
-				Arguments: argumentText(m.FunctionCall.Arguments),
-				Seq:       next(),
-			})
-		}
-		if m.Role == "tool" || m.Role == "function" {
-			h.results = append(h.results, rawItem{id: m.ToolCallID, seq: next(), content: m.Content})
-			continue
-		}
-		for _, b := range toolBlocks(m.Content) {
-			switch b.Type {
-			case "tool_use":
-				h.Calls = append(h.Calls, ToolCall{ID: b.ID, Name: b.Name, Arguments: b.Input, Seq: next()})
-			case "tool_result":
-				h.results = append(h.results, rawItem{id: b.ToolUseID, seq: next(), content: b.Content})
-			}
-		}
-		if m.Role == "user" {
-			h.user = append(h.user, m.Content)
-		}
+	for i := range doc.Messages {
+		h.addMessage(&doc.Messages[i], &seq)
 	}
 
 	if items, ok := asArr(doc.Input); ok {
 		for _, raw := range items {
-			item, ok := asObj(raw)
-			if !ok {
-				continue
-			}
-			if tc, ok := responsesCall(item); ok {
-				tc.Seq = next()
-				h.Calls = append(h.Calls, tc)
-				continue
-			}
-			if strings.HasSuffix(item.str("type"), "_call_output") {
-				h.results = append(h.results, rawItem{id: item.str("call_id"), seq: next(), content: item["output"]})
-				continue
-			}
-			if item.str("role") == "user" {
-				h.user = append(h.user, item["content"])
-			}
+			h.addInputItem(raw, &seq)
 		}
 	} else if firstByte(doc.Input) == '"' {
 		h.user = append(h.user, doc.Input)
 	}
 
 	return h, nil
+}
+
+// addMessage takes one element of "messages" into the history. seq is the
+// number of tool calls and results before it, and is moved on.
+func (h *History) addMessage(m *historyMessage, seq *int) {
+	next := func() int { *seq++; return *seq }
+
+	for _, tc := range m.ToolCalls {
+		h.Calls = append(h.Calls, ToolCall{
+			ID:        tc.ID,
+			Name:      tc.Function.Name,
+			Arguments: argumentText(tc.Function.Arguments),
+			Seq:       next(),
+		})
+	}
+	if m.FunctionCall != nil {
+		h.Calls = append(h.Calls, ToolCall{
+			Name:      m.FunctionCall.Name,
+			Arguments: argumentText(m.FunctionCall.Arguments),
+			Seq:       next(),
+		})
+	}
+	if m.Role == "tool" || m.Role == "function" {
+		h.results = append(h.results, rawItem{id: m.ToolCallID, seq: next(), content: m.Content})
+		return
+	}
+	for _, b := range toolBlocks(m.Content) {
+		switch b.Type {
+		case "tool_use":
+			h.Calls = append(h.Calls, ToolCall{ID: b.ID, Name: b.Name, Arguments: b.Input, Seq: next()})
+		case "tool_result":
+			h.results = append(h.results, rawItem{id: b.ToolUseID, seq: next(), content: b.Content})
+		}
+	}
+	if m.Role == "user" {
+		h.user = append(h.user, m.Content)
+	}
+}
+
+// addInputItem takes one element of a Responses API "input" list into the
+// history, as addMessage does for a message.
+func (h *History) addInputItem(raw json.RawMessage, seq *int) {
+	item, ok := asObj(raw)
+	if !ok {
+		return
+	}
+	if tc, ok := responsesCall(item); ok {
+		*seq++
+		tc.Seq = *seq
+		h.Calls = append(h.Calls, tc)
+		return
+	}
+	if strings.HasSuffix(item.str("type"), "_call_output") {
+		*seq++
+		h.results = append(h.results, rawItem{id: item.str("call_id"), seq: *seq, content: item["output"]})
+		return
+	}
+	if item.str("role") == "user" {
+		h.user = append(h.user, item["content"])
+	}
 }
 
 // Results returns the tool results in the history, in conversation order.
@@ -187,9 +206,20 @@ func (h *History) Results() []ToolResult {
 
 // UserText returns everything the user wrote in the conversation, one
 // message per line. Tool results sent in a user turn are not part of it.
+// It is the whole conversation's text also when the History holds only
+// the new part of it.
 func (h *History) UserText() string {
 	if !h.userDone {
 		h.userDone = true
+		if h.whole != nil {
+			// Only the new part was read, and what the user wrote is
+			// spread over all of it. This is asked for rarely (when a
+			// tool call looks like a leak), so reading everything then
+			// costs less than keeping every session's text.
+			all, _ := ExtractHistory(h.whole)
+			h.userOut = all.UserText()
+			return h.userOut
+		}
 		var sb strings.Builder
 		for _, raw := range h.user {
 			if t := contentText(raw); t != "" {

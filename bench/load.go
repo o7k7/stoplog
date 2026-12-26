@@ -67,11 +67,23 @@ func newLoad() *load {
 	}}}
 }
 
-// conversation builds the request an agent sends in the middle of a task:
-// a system prompt, eight tools, and a history of tool calls and their
-// results that is about size bytes long. No two calls in it are alike, so
-// nothing in it is a loop, and nothing in it is a finding.
-func conversation(worker, size int, kind string) []byte {
+// agent is one agent in the middle of a task. Each request it sends is
+// the one before with one more tool call and its result, as an agent's
+// requests are: a system prompt, eight tools, and a history of tool calls
+// and results that starts out about size bytes long. No two calls in it
+// are alike, so nothing in it is a loop, and nothing in it is a finding.
+type agent struct {
+	worker, turns int
+	// A request is head, the messages so far, then tail, which closes
+	// the list and has the rest of the request.
+	head, tail []byte
+}
+
+var agentTools = []string{"lookup_customer", "lookup_invoice", "search_orders", "get_shipping_status"}
+
+const agentResult = "{\"status\":\"ok\",\"customer\":{\"name\":\"Anna Keller\",\"since\":\"2021-03-14\",\"plan\":\"Team\",\"seats\":5},\"invoices\":[{\"number\":\"1042\",\"amount\":\"145.00 EUR\",\"issued\":\"2026-12-01\",\"paid\":\"2026-12-18\"},{\"number\":\"1017\",\"amount\":\"145.00 EUR\",\"issued\":\"2026-11-01\",\"paid\":\"2026-11-09\"}],\"note\":\"The customer wrote on 12 December to ask for the invoice again, and it was sent the same day. Nothing is overdue, and the next invoice is due on 1 January.\"}"
+
+func newAgent(worker, size int, kind string) *agent {
 	tools := make([]any, 0, 8)
 	for _, name := range []string{"lookup_customer", "lookup_invoice", "search_orders", "send_email", "create_ticket", "update_ticket", "list_products", "get_shipping_status"} {
 		tools = append(tools, map[string]any{"type": "function", "function": map[string]any{
@@ -88,67 +100,90 @@ func conversation(worker, size int, kind string) []byte {
 		map[string]any{"role": "system", "content": "You are the support desk's assistant. Answer customers' questions about their invoices, orders and deliveries. Look things up with the tools before you answer, never guess a number or a date, and write to a customer only when the task says so. Keep answers short and say what you did."},
 		map[string]any{"role": "user", "content": fmt.Sprintf("Customer %d asks whether invoice 1042 has been paid and whether anything else is open. Check, and write to them if nothing is.", worker)},
 	}
-	result := "{\"status\":\"ok\",\"customer\":{\"name\":\"Anna Keller\",\"since\":\"2021-03-14\",\"plan\":\"Team\",\"seats\":5},\"invoices\":[{\"number\":\"1042\",\"amount\":\"145.00 EUR\",\"issued\":\"2026-12-01\",\"paid\":\"2026-12-18\"},{\"number\":\"1017\",\"amount\":\"145.00 EUR\",\"issued\":\"2026-11-01\",\"paid\":\"2026-11-09\"}],\"note\":\"The customer wrote on 12 December to ask for the invoice again, and it was sent the same day. Nothing is overdue, and the next invoice is due on 1 January.\"}"
-	body := func() []byte {
-		model := "bench-text"
-		if kind == kindTool {
-			model = "bench-tool"
-		}
-		req := map[string]any{"model": model, "messages": messages, "tools": tools}
-		if kind != kindPlain {
-			req["stream"] = true
-			req["stream_options"] = map[string]any{"include_usage": true}
-		}
-		b, _ := json.Marshal(req)
-		return b
+	model := "bench-text"
+	if kind == kindTool {
+		model = "bench-tool"
 	}
-	names := []string{"lookup_customer", "lookup_invoice", "search_orders", "get_shipping_status"}
-	for i, n := 0, len(body()); n < size; i++ {
-		id := fmt.Sprintf("call_%d_%d", worker, i)
-		arguments, _ := json.Marshal(map[string]any{"id": fmt.Sprintf("%d-%d", 1000+worker, i), "limit": 10})
-		call := map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
-			"id": id, "type": "function", "function": map[string]any{"name": names[i%len(names)], "arguments": string(arguments)},
-		}}}
-		answer := map[string]any{"role": "tool", "tool_call_id": id, "content": result}
-		messages = append(messages, call, answer)
-		for _, m := range []any{call, answer} {
-			encoded, _ := json.Marshal(m)
-			n += len(encoded) + 1
-		}
+	rest := map[string]any{"model": model, "tools": tools}
+	if kind != kindPlain {
+		rest["stream"] = true
+		rest["stream_options"] = map[string]any{"include_usage": true}
 	}
-	return body()
+
+	a := &agent{worker: worker}
+	first, _ := json.Marshal(messages)
+	a.head = append([]byte(`{"messages":`), first[:len(first)-1]...)
+	after, _ := json.Marshal(rest)
+	a.tail = append([]byte(`],`), after[1:]...)
+	for len(a.head)+len(a.tail) < size {
+		a.turn()
+	}
+	return a
+}
+
+// turn adds one tool call and its result to the conversation.
+func (a *agent) turn() {
+	id := fmt.Sprintf("call_%d_%d", a.worker, a.turns)
+	arguments, _ := json.Marshal(map[string]any{"id": fmt.Sprintf("%d-%d", 1000+a.worker, a.turns), "limit": 10})
+	call, _ := json.Marshal(map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{
+		"id": id, "type": "function", "function": map[string]any{"name": agentTools[a.turns%len(agentTools)], "arguments": string(arguments)},
+	}}})
+	answer, _ := json.Marshal(map[string]any{"role": "tool", "tool_call_id": id, "content": agentResult})
+	a.head = append(append(append(append(a.head, ','), call...), ','), answer...)
+	a.turns++
+}
+
+// next returns the agent's next request: its conversation, one turn
+// longer than in the request before.
+func (a *agent) next() []byte {
+	a.turn()
+	body := make([]byte, 0, len(a.head)+len(a.tail))
+	return append(append(body, a.head...), a.tail...)
 }
 
 // measure sends requests of one kind to target from streams workers at
 // once, each sending one after another, and times them. Every worker is
-// its own session, starts at a moment of its own within the first cycle
-// and pauses briefly between requests, so that the workers don't fall
-// into step. Each sends one request that is not timed first, which opens
-// the connections.
-func (l *load) measure(target, kind string, streams, requests, size int, cycle time.Duration) *times {
+// an agent with a session and a conversation of its own, which grows by
+// one turn with each request. It starts at a moment of its own within the
+// first cycle and pauses briefly between requests, so that the workers
+// don't fall into step. Each sends one request that is not timed first:
+// it opens the connections, and it is the one request in which Stoplog
+// meets the whole conversation at once. warmed, if given, is called when
+// every agent has sent that one and none has sent another.
+func (l *load) measure(target, kind string, streams, requests, size int, cycle time.Duration, warmed func()) *times {
 	l.run++
 	total := &times{}
 	var mu sync.Mutex
-	var wg sync.WaitGroup
-	started := time.Now()
+	var wg, warm sync.WaitGroup
+	timed := make(chan struct{})
 	for w := 0; w < streams; w++ {
 		wg.Add(1)
+		warm.Add(1)
 		go func() {
 			defer wg.Done()
-			body := conversation(w, size, kind)
+			a := newAgent(w, size, kind)
 			session := fmt.Sprintf("bench-%d-%d", l.run, w)
 			local := &times{}
 			time.Sleep(time.Duration(rand.Int64N(int64(cycle) + 1)))
-			l.request(target, kind, session, body, &times{})
+			l.request(target, kind, session, a.next(), &times{})
+			warm.Done()
+			<-timed
+			time.Sleep(time.Duration(rand.Int64N(int64(cycle) + 1)))
 			for i := 0; i < requests; i++ {
 				time.Sleep(time.Duration(rand.Int64N(int64(cycle)/10 + 1)))
-				l.request(target, kind, session, body, local)
+				l.request(target, kind, session, a.next(), local)
 			}
 			mu.Lock()
 			total.add(local)
 			mu.Unlock()
 		}()
 	}
+	warm.Wait()
+	if warmed != nil {
+		warmed()
+	}
+	started := time.Now()
+	close(timed)
 	wg.Wait()
 	total.Seconds = time.Since(started).Seconds()
 	return total

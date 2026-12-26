@@ -1,7 +1,8 @@
 package detect
 
 import (
-	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -9,8 +10,10 @@ import (
 )
 
 // maxMemoItems bounds how many items one session can remember. Past it the
-// session's memory is dropped and rebuilt from the next request, which
-// costs one round of repeated reports rather than unbounded growth.
+// session forgets the items nothing was found about, which is nearly all
+// of them: one of those that shows up again is counted again, which costs
+// repeated reports rather than unbounded growth. Items with findings are
+// kept, so that what was found keeps being replayed.
 const maxMemoItems = 10_000
 
 // CallMemo remembers, per session, which tool calls and tool results have
@@ -78,10 +81,30 @@ func (m *CallMemo) FirstSight(sessionID, key string) bool {
 		return false
 	}
 	if len(s.items) >= maxMemoItems {
-		s.items = make(map[string][]Finding)
+		kept := make(map[string][]Finding)
+		for k, f := range s.items {
+			if len(f) > 0 {
+				kept[k] = f
+			}
+		}
+		if len(kept) >= maxMemoItems/2 {
+			kept = make(map[string][]Finding)
+		}
+		s.items = kept
 	}
 	s.items[key] = nil
 	return true
+}
+
+// Touch notes that a session is in use, so that what is remembered about
+// it is kept through a stretch of requests that bring nothing new to
+// remember.
+func (m *CallMemo) Touch(sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.sessions[sessionID]; s != nil {
+		s.lastSeen = time.Now()
+	}
 }
 
 // Remember attaches the findings a stateful check produced for key, to be
@@ -102,7 +125,11 @@ func (m *CallMemo) Recall(sessionID, key string) []Finding {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.sessions[sessionID]
-	if s == nil || len(s.items[key]) == 0 {
+	if s == nil {
+		return nil
+	}
+	s.lastSeen = time.Now()
+	if len(s.items[key]) == 0 {
 		return nil
 	}
 	out := make([]Finding, len(s.items[key]))
@@ -127,12 +154,21 @@ func (m *CallMemo) Recall(sessionID, key string) []Finding {
 // occurrence stays the n-th occurrence from one request to the next.
 // (A client that drops its oldest messages shifts that count for calls
 // that are otherwise indistinguishable; with unique IDs nothing shifts.)
+//
+// A call that already has a Key keeps it: the detector sets the keys
+// itself when it hands on a history of which it read only the new part
+// (see trail.go), since the size of a known call's arguments is no longer
+// there to be measured.
 func CallKeys(calls []transport.ToolCall) []string {
 	keys := make([]string, len(calls))
 	seen := make(map[string]int, len(calls))
 	for i, tc := range calls {
-		base := fmt.Sprintf("c:%s:%s:%d", tc.ID, tc.Name, len(tc.Arguments))
-		keys[i] = fmt.Sprintf("%s#%d", base, seen[base])
+		if tc.Key != "" {
+			keys[i] = tc.Key
+			continue
+		}
+		base := callBase(tc)
+		keys[i] = occurrence(base, seen[base])
 		seen[base]++
 	}
 	return keys
@@ -144,9 +180,33 @@ func ResultKeys(results []transport.ToolResult) []string {
 	keys := make([]string, len(results))
 	seen := make(map[string]int, len(results))
 	for i, r := range results {
-		base := fmt.Sprintf("r:%s:%d", r.ID, len(r.Content))
-		keys[i] = fmt.Sprintf("%s#%d", base, seen[base])
+		if r.Key != "" {
+			keys[i] = r.Key
+			continue
+		}
+		base := resultBase(r)
+		keys[i] = occurrence(base, seen[base])
 		seen[base]++
 	}
 	return keys
+}
+
+// A key is a base, which says what the item is, and the number of items
+// with that base before it in the conversation.
+
+func callBase(tc transport.ToolCall) string {
+	return "c:" + tc.ID + ":" + tc.Name + ":" + strconv.Itoa(len(tc.Arguments))
+}
+
+func resultBase(r transport.ToolResult) string {
+	return "r:" + r.ID + ":" + strconv.Itoa(len(r.Content))
+}
+
+func occurrence(base string, n int) string {
+	return base + "#" + strconv.Itoa(n)
+}
+
+// keyBase returns the base of a key.
+func keyBase(key string) string {
+	return key[:strings.LastIndexByte(key, '#')]
 }

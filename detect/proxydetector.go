@@ -43,6 +43,11 @@ type ProxyDetector struct {
 	// users is the token budget per end user and day (see userbudget.go).
 	// Nil when there is none.
 	users *UserBudget
+
+	// trails is what is kept of each conversation so that a request is
+	// read from where the one before it ended (see trail.go). Nil when
+	// every request is read whole.
+	trails *trailBook
 }
 
 // tier2 may be nil, in which case the sidecar runs tier1 checks only —
@@ -52,7 +57,7 @@ func NewProxyDetector(policy *PolicyStore, provider transport.Provider, cost *Co
 	if reporter == nil {
 		reporter = noopReporter{}
 	}
-	return &ProxyDetector{
+	p := &ProxyDetector{
 		detector: NewDetector(),
 		cost:     cost,
 		tier2:    tier2,
@@ -63,6 +68,25 @@ func NewProxyDetector(policy *PolicyStore, provider transport.Provider, cost *Co
 		recorder: noRecord{},
 		answered: NewCallMemo(),
 		tools:    NewToolWatch(),
+	}
+	p.RereadHistory(false)
+	return p
+}
+
+// RereadHistory says whether every request is read whole. By default only
+// what a request adds to its conversation is read and checked, and what
+// was found about the rest is kept from the requests before (see
+// trail.go); the outcome is the same and the time no longer grows with
+// the conversation. With a Tier2Detector that is not a Tier2Incremental,
+// every request is read whole whatever is said here. Set it before the
+// proxy starts serving.
+func (p *ProxyDetector) RereadHistory(on bool) {
+	inc, _ := p.tier2.(Tier2Incremental)
+	switch {
+	case on, p.tier2 != nil && (inc == nil || !inc.Incremental()):
+		p.trails = nil
+	case p.trails == nil:
+		p.trails = newTrailBook(p.tier2 != nil)
 	}
 }
 
@@ -83,7 +107,7 @@ func (p *ProxyDetector) WatchToolDefinitions(on bool) {
 }
 
 func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []byte) (bool, []byte, error) {
-	policy := p.policy.Get()
+	policy, version := p.policy.versioned()
 	sessionID := sessionIDFromRequest(req)
 	parent := parentSessionIDFromRequest(req)
 	role := roleFromRequest(req)
@@ -127,9 +151,28 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 
 	var rewritten []byte
 	if len(body) > 0 {
-		// One parse serves tier1 and tier2. A body that isn't JSON yields
-		// an empty history, which is the same as nothing to check.
-		hist, _ := transport.ExtractHistory(body)
+		now := time.Now()
+		p.memo.Touch(sessionID)
+		p.answered.Touch(sessionID)
+
+		// One parse serves tier1 and tier2. As a rule it is a parse of what
+		// this request adds to the conversation: the rest was read with
+		// the requests before, and what was found then is in the trail.
+		// A body that can't be read that way is read whole, and one that
+		// isn't JSON yields an empty history, which is the same as
+		// nothing to check.
+		var hist *transport.History
+		var turn *trailTurn
+		if p.trails != nil {
+			turn = p.trails.begin(sessionID, version, body, now)
+		}
+		if turn != nil {
+			defer turn.drop() // unless it gets to store, below
+			hist = turn.hist
+			findings = append(findings, turn.replayed()...)
+		} else {
+			hist, _ = transport.ExtractHistory(body)
+		}
 
 		// The tools this request offers to the model, against the
 		// definitions seen before.
@@ -142,21 +185,31 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 		}
 
 		calls := hist.Calls
-		now := time.Now()
 		for i := range calls {
 			calls[i].SessionID = sessionID
 			calls[i].Timestamp = now
 		}
 
-		// The body carries the whole conversation, so every earlier tool
-		// call is in it again. Checks that are pure functions of (call,
-		// policy) run on all of them every time: they are what a block
-		// rests on, and the policy may have changed since the call was
-		// first seen. Anything that counts runs once per call, the first
-		// time it shows up; what it found then is replayed afterwards.
-		keys := CallKeys(calls)
+		// A conversation comes with all its earlier tool calls, and every
+		// one of them counts each time: a block rests on them, whether
+		// they are read again or known from the trail. Checks that are
+		// pure functions of (call, policy) run on every call that is
+		// read; the trail keeps their findings only while the policy
+		// stays what it was. Anything that counts runs once per call, the
+		// first time it shows up; what it found then is replayed
+		// afterwards.
+		var keys []string
+		if turn == nil {
+			keys = CallKeys(calls)
+		}
 		for i, tc := range calls {
-			key := keys[i]
+			var key string
+			if turn != nil {
+				key = turn.callKey(tc)
+				calls[i].Key = key
+			} else {
+				key = keys[i]
+			}
 			first := p.memo.FirstSight(sessionID, key)
 
 			var pure []Finding
@@ -171,11 +224,11 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 			}
 			findings = append(findings, pure...)
 
+			var counted []Finding
 			if first {
-				counted := p.cost.CheckLoop(sessionID, tc, policy.LoopThreshold)
+				counted = p.cost.CheckLoop(sessionID, tc, policy.LoopThreshold)
 				counted = append(counted, p.cost.CountCall(sessionID, tc, policy)...)
 				p.memo.Remember(sessionID, key, counted)
-				findings = append(findings, counted...)
 
 				// A call recorded from the model's answer has its entry
 				// already; what counting found out about it since is
@@ -187,8 +240,26 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 					loose = append(loose, counted...)
 				}
 			} else {
-				findings = append(findings, p.memo.Recall(sessionID, key)...)
+				counted = p.memo.Recall(sessionID, key)
 			}
+			findings = append(findings, counted...)
+			if turn != nil {
+				turn.keep(tc, pure, counted)
+			}
+		}
+
+		// A Tier2Detector is handed the whole conversation. Along a trail
+		// that is the known calls and results without their text, then
+		// the ones just read.
+		var results []transport.ToolResult
+		if p.tier2 != nil {
+			results = hist.Results()
+			if turn != nil {
+				results, calls = turn.everything(results, calls)
+			}
+		}
+		if turn != nil {
+			turn.store()
 		}
 
 		// Everything behavioral — injection, escalation, taint, chaining —
@@ -203,7 +274,7 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 				Provider:        p.provider,
 				Body:            body,
 				UserText:        hist.UserText,
-			}, hist.Results(), calls)
+			}, results, calls)
 			findings = append(findings, tier2Findings...)
 			rewritten = rw
 			for _, f := range tier2Findings {

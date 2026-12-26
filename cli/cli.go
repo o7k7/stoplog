@@ -167,6 +167,7 @@ func Run(b Build) {
 	// nil in the open-source build, which runs the tier1 checks only.
 	detector := detect.NewProxyDetector(policy, provider, cost, emitter, b.Tier2)
 	detector.WatchToolDefinitions(watchToolDefinitions())
+	detector.RereadHistory(rereadHistory())
 	sink := detect.NewCostSink(cost, policy, emitter)
 
 	// The record of what the agent did: always in memory, and in files
@@ -206,6 +207,9 @@ func Run(b Build) {
 	log.Print(recordCfg.describe())
 	if !watchToolDefinitions() {
 		log.Print("changed tool definitions are not looked for (WATCH_TOOL_DEFINITIONS=false)")
+	}
+	if rereadHistory() {
+		log.Print("every request's whole conversation is read again (REREAD_HISTORY=true)")
 	}
 	if cfg.UserIDKey != "" {
 		log.Print("end users are recorded as keyed hashes of the ids the agents send (USER_ID_KEY)")

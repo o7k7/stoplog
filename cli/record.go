@@ -97,6 +97,16 @@ func watchToolDefinitions() bool {
 	return err != nil || on
 }
 
+// rereadHistory reports whether every request's whole conversation is
+// read and checked again (REREAD_HISTORY=true), in place of only what the
+// request adds to it (see detect.ProxyDetector.RereadHistory). The outcome
+// is the same either way; this is the way back to how it was done before,
+// should reading only the new part ever be in doubt.
+func rereadHistory() bool {
+	on, err := strconv.ParseBool(os.Getenv("REREAD_HISTORY"))
+	return err == nil && on
+}
+
 // userTokenBudget is the tokens one end user may use in a day
 // (USER_TOKEN_BUDGET). Zero, which is no budget, when unset or unreadable.
 func userTokenBudget() int {

@@ -517,6 +517,7 @@ func newSelfTest(policy detect.Policy, b Build) (*selfTest, error) {
 	cost := detect.NewCostTracker()
 	detector := detect.NewProxyDetector(store, transport.OpenAI, cost, t.findings, b.Tier2)
 	detector.WatchToolDefinitions(watchToolDefinitions())
+	detector.RereadHistory(rereadHistory())
 	sink := detect.NewCostSink(cost, store, t.findings)
 	users := detect.NewUserBudget(userTokenBudget())
 	detector.LimitUsers(users)
