@@ -44,7 +44,7 @@ All checks run in-process — no network call, no data leaves your environment.
 | `shell_metacharacters` | In a tool that runs commands: any of `` ; & \| ` $ ( ) { } < > `` in an argument. In any other tool: an argument that tries to start a command (`; rm …`, `\| sh`, `$(curl …)`, `/dev/tcp/`) | `SHELL_TOOLS` |
 | `path_traversal` | `../`, `/etc/passwd`, `/etc/shadow` in arguments | — |
 | `suspicious_url` | URL in arguments whose host isn't on the domain allowlist | `ALLOWED_DOMAINS` |
-| `recursive_loop` | Same tool+args hash appears ≥ N times in the last 20 calls | `LOOP_THRESHOLD` |
+| `recursive_loop` | Same tool+args hash appears ≥ N times in the last 20 calls. Seen after the agent got the call, so it ends a loop but [does not stop a repeat](#an-action-that-must-not-run-twice) | `LOOP_THRESHOLD` |
 | `subagent_fanout_explosion` | Parent session spawns more than N child sessions | `MAX_FANOUT` |
 | `call_limit_exceeded` | A session makes more calls than its limit to one tool, to the tools with a label, or to tools altogether | `CALL_LIMITS` |
 | `token_budget_exceeded` | Session's cumulative token usage crosses the budget | `TOKEN_BUDGET` |
@@ -64,6 +64,17 @@ FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 ```
 
 `call_limit_exceeded` counts actions where `token_budget_exceeded` counts cost: a refund, a bulk email or a deploy is an expensive mistake that uses few tokens. With the type in `FAIL_CLOSED_TYPES`, the call that would go over the limit is stopped in the model's answer, before your agent can run it. Without it, the call is reported once your agent has made it.
+
+#### An action that must not run twice
+
+A tool fails without saying whether it did its work, and the model calls it again: the customer gets two refunds. The loop check does not prevent this, whatever `LOOP_THRESHOLD` is. It counts a call when the agent sends it back as history, so the call that reaches the threshold has already been handed to the agent, and only the next request is refused. Use a call limit, which is checked before the agent gets the call:
+
+```bash
+CALL_LIMITS=create_refund:1
+FAIL_CLOSED_TYPES=call_limit_exceeded
+```
+
+The limit counts every call to the tool in a session, whatever its arguments, so here a second refund for a different order is stopped too. The safest place to prevent a repeat is the tool itself: a request key that makes a second call return the first result.
 
 #### A budget per user
 
