@@ -133,6 +133,13 @@ UPSTREAM_URL=https://api.openai.com ./stoplog
 
 `stoplog help` lists the main settings and `stoplog version` prints the version. Each release has a `checksums.txt` with the SHA-256 of every archive.
 
+Releases after v0.13.0 also have an SBOM for each archive (`.cdx.json`, in CycloneDX format) and a signed statement of which commit and workflow built them. The container image carries both with it. Check the statement with the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify <archive> --repo o7k7/stoplog
+gh attestation verify oci://ghcr.io/o7k7/stoplog:latest --repo o7k7/stoplog
+```
+
 Then open <http://127.0.0.1:8889> in a browser. That is the [console](#the-console): it shows every tool call your agents make, as they make them.
 
 **Docker**

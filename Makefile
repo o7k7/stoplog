@@ -51,7 +51,7 @@ clean:
 docker-build-sidecar:
 	docker build -f $(DOCKERFILES)/sidecar.Dockerfile --build-arg VERSION=$(VERSION) -t $(DOCKER_NS)-sidecar:$(DOCKER_TAG) .
 
-# Cross-compiles every release archive into ./dist, with checksums. The
+# Cross-compiles every release archive into ./dist, with SBOMs and checksums. The
 # release workflow runs exactly this, so a release can be rehearsed locally:
 #   make release-build VERSION=v0.1.0
 release-build:
