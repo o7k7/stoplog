@@ -67,7 +67,7 @@ FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 
 #### An action that must not run twice
 
-A tool fails without saying whether it did its work, and the model calls it again: the customer gets two refunds. The loop check does not prevent this, whatever `LOOP_THRESHOLD` is. It counts a call when the agent sends it back as history, so the call that reaches the threshold has already been handed to the agent, and only the next request is refused. Use a call limit, which is checked before the agent gets the call:
+A tool fails without saying whether it did its work, and the model calls it again: the customer gets two refunds. The loop check does not prevent this, even with `LOOP_THRESHOLD=2`. It counts a call when the agent sends it back as history, so the call that reaches the threshold has already been handed to the agent, and only the next request is refused. Use a call limit, which is checked before the agent gets the call:
 
 ```bash
 CALL_LIMITS=create_refund:1
