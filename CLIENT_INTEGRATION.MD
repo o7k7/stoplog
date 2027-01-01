@@ -99,14 +99,17 @@ they stream will see them appear all at once at the end instead.
 This covers Chat Completions, the Responses API and Anthropic Messages,
 streamed or not. While a long tool call is held, the sidecar sends an SSE
 comment line every 15 seconds so idle timeouts in load balancers and HTTP
-clients don't cut the connection; SSE parsers ignore comments. A tool call
-larger than 4 MiB is checked on what arrived (its name, so allowlists and
-quarantine still apply) and then released, rather than buffered without
-limit. It is refused instead if your policy blocks on something only its
-arguments could show: an argument finding such as `path_traversal`, a repeat
-of a tool in `NO_REPEAT`, or `oversized_tool_call` itself. The limit counts
-the events as they arrive. A provider that wraps every few characters in an
-event of its own reaches it with far shorter arguments.
+clients don't cut the connection; SSE parsers ignore comments.
+
+There is a limit to what is held: 4 MiB of arguments, and 4 MiB of memory for
+the events they come in, which are kept compressed. A provider that wraps
+every few characters in an event of its own can reach the second from about
+500 KB of arguments on. Past the limit, a tool call is checked on what arrived
+(its name, so allowlists and quarantine still apply) and then released, rather
+than buffered without end. It is refused instead if your policy blocks on
+something only its arguments could show: an argument finding such as
+`path_traversal`, a repeat of a tool in `NO_REPEAT`, or `oversized_tool_call`
+itself.
 
 If a streamed tool call is blocked (see section 6), the held events are
 dropped and the stream ends with an error event instead, so the tool call

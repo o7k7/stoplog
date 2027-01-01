@@ -27,6 +27,7 @@ var notDefinition = []string{"name", "description", "cache_control"}
 // "tools" (and legacy "functions") values of its body. Every shape is read:
 //
 //   - Chat Completions: {"type":"function","function":{name, description, parameters}}
+//     and {"type":"custom","custom":{name, description, format}}
 //   - Responses API and legacy functions: {name, description, parameters}
 //   - Anthropic Messages: {name, description, input_schema}
 //
@@ -48,6 +49,9 @@ func ExtractToolDefinitions(raw ...json.RawMessage) []ToolDefinition {
 			}
 			// Chat Completions nests the definition one level down.
 			inner, _ := tool["function"].(map[string]any)
+			if custom, _ := tool["custom"].(map[string]any); custom != nil && (inner == nil || tool["type"] == "custom") {
+				inner = custom
+			}
 			name, _ := tool["name"].(string)
 			description, _ := tool["description"].(string)
 			if inner != nil {

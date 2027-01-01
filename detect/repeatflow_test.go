@@ -224,3 +224,24 @@ func TestCallsOverLimit_ReadingsOfOneCall(t *testing.T) {
 		t.Errorf("got %d findings for two emails, want 1", len(f))
 	}
 }
+
+// A custom tool in Chat Completions is checked like a function: by its
+// name, by what its input holds, and for being called again.
+func TestProxyDetector_ChatCustomTool(t *testing.T) {
+	custom := func(id, input string) string {
+		return fmt.Sprintf(`{"id":%q,"type":"custom","custom":{"name":"create_refund","input":%q}}`, id, input)
+	}
+	a := newRefundAgent(t, true)
+	p := noRepeatPolicy("create_refund", true)
+	p.AllowedTools = map[string]struct{}{"create_refund": {}}
+	p.FailClosedTypes["unauthorized_tool"] = struct{}{}
+	p.FailClosedTypes["path_traversal"] = struct{}{}
+	a.d.policy.Set(p)
+
+	first := custom("c1", "order A")
+	a.want("an allowed custom tool", false, a.do("POST", chatPath, chatWith(), chatAnswer(first)))
+	a.want("its repeat", true, a.do("POST", chatPath, chatWith(first), chatAnswer(custom("c2", "order A"))))
+	a.want("another order", false, a.do("POST", chatPath, chatWith(first), chatAnswer(custom("c2", "order B"))))
+	a.want("a path in its input", true, a.do("POST", chatPath, chatWith(first), chatAnswer(custom("c3", "../../etc/passwd"))))
+	a.want("a tool not allowed", true, a.do("POST", chatPath, chatWith(first), chatAnswer(strings.Replace(custom("c4", "x"), "create_refund", "drop_db", 1))))
+}

@@ -58,10 +58,15 @@ type historyMessage struct {
 	ToolCallID string          `json:"tool_call_id"`
 	ToolCalls  []struct {
 		ID       string `json:"id"`
-		Function struct {
+		Type     string `json:"type"`
+		Function *struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 		} `json:"function"`
+		Custom *struct {
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		} `json:"custom"`
 	} `json:"tool_calls"`
 	FunctionCall *struct {
 		Name      string          `json:"name"`
@@ -87,8 +92,8 @@ type contentBlock struct {
 // same reasoning as ExtractResponseToolCalls: the shape belongs to the
 // body, not to the upstream):
 //
-//   - Chat Completions: messages[].tool_calls, the legacy function_call,
-//     and "tool"/"function" role messages
+//   - Chat Completions: messages[].tool_calls (functions and custom tools),
+//     the legacy function_call, and "tool"/"function" role messages
 //   - Anthropic Messages: tool_use and tool_result blocks in
 //     messages[].content
 //   - Responses API: input[] items (function_call and the other
@@ -139,12 +144,15 @@ func (h *History) addMessage(m *historyMessage, seq *int) {
 	next := func() int { *seq++; return *seq }
 
 	for _, tc := range m.ToolCalls {
-		h.Calls = append(h.Calls, ToolCall{
-			ID:        tc.ID,
-			Name:      tc.Function.Name,
-			Arguments: argumentText(tc.Function.Arguments),
-			Seq:       next(),
-		})
+		call := ToolCall{ID: tc.ID, Seq: next()}
+		if isCustomCall(tc.Type, tc.Custom != nil, tc.Function != nil) {
+			call.Name = tc.Custom.Name
+			call.Arguments = quoteText(string(argumentText(tc.Custom.Input)))
+		} else if tc.Function != nil {
+			call.Name = tc.Function.Name
+			call.Arguments = argumentText(tc.Function.Arguments)
+		}
+		h.Calls = append(h.Calls, call)
 	}
 	if m.FunctionCall != nil {
 		h.Calls = append(h.Calls, ToolCall{

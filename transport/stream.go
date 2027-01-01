@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -50,6 +51,8 @@ type StreamAssembler struct {
 	blocks   map[int]*streamedCall     // Anthropic: content block index -> call
 	items    map[string]*streamedCall  // Responses: item id -> call
 	outputs  map[int]*streamedCall     // Responses: output_index -> call
+
+	size int // see Size
 }
 
 type chatKey struct{ choice, index int }
@@ -78,6 +81,7 @@ func NewStreamAssembler(provider Provider) *StreamAssembler {
 // end marker is checked afresh.
 func (a *StreamAssembler) Reset() {
 	a.calls = nil
+	a.size = 0
 	a.chat = map[chatKey]*streamedCall{}
 	a.chatLast = map[int]*streamedCall{}
 	a.blocks = map[int]*streamedCall{}
@@ -153,10 +157,16 @@ func (a *StreamAssembler) feedChat(top jobj) bool {
 				idx, hasIdx := asIndex(tc["index"])
 				call := a.chatCall(ci, idx, hasIdx, tc.str("id"))
 				fn, _ := asObj(tc["function"])
-				if name := fn.str("name"); name != "" {
-					call.fragments = append(call.fragments, name)
+				args := fn.text("arguments")
+				if isCustomCall(tc.str("type"), tc.present("custom"), tc.present("function")) {
+					fn, _ = asObj(tc["custom"])
+					args = fn.text("input")
+					call.freeText = true
 				}
-				call.args.WriteString(fn.text("arguments"))
+				if name := fn.str("name"); name != "" {
+					a.addFragment(call, name)
+				}
+				a.addArgs(call, args)
 			}
 		}
 		if delta.present("function_call") {
@@ -164,9 +174,9 @@ func (a *StreamAssembler) feedChat(top jobj) bool {
 			fn, _ := asObj(delta["function_call"])
 			call := a.chatCall(ci, -1, true, "")
 			if name := fn.str("name"); name != "" {
-				call.fragments = append(call.fragments, name)
+				a.addFragment(call, name)
 			}
-			call.args.WriteString(fn.text("arguments"))
+			a.addArgs(call, fn.text("arguments"))
 		}
 	}
 	if found {
@@ -208,14 +218,14 @@ func (a *StreamAssembler) feedResponses(typ string, top jobj) (bool, bool) {
 			return false, false
 		}
 	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
-		a.responsesRef(top).args.WriteString(top.text("delta"))
+		a.addArgs(a.responsesRef(top), top.text("delta"))
 	case "response.function_call_arguments.done":
 		call := a.responsesRef(top)
-		call.finals = append(call.finals, top.text("arguments"))
+		a.addFinal(call, top.text("arguments"))
 	case "response.custom_tool_call_input.done":
 		call := a.responsesRef(top)
 		call.freeText = true
-		call.finals = append(call.finals, top.text("input"))
+		a.addFinal(call, top.text("input"))
 	case "response.completed", "response.failed", "response.incomplete":
 		// The final response restates every output item, and it's what
 		// agents built on it (OpenAI Agents SDK) actually execute.
@@ -268,7 +278,7 @@ func (a *StreamAssembler) responsesItem(item jobj, index int, hasIndex, final bo
 	if call.id == "" {
 		call.id = tc.ID
 	}
-	call.names = append(call.names, tc.Name)
+	a.addName(call, tc.Name)
 	call.freeText = item.str("type") == "custom_tool_call"
 	if final || len(tc.Arguments) > 0 && string(tc.Arguments) != `""` {
 		args := string(tc.Arguments)
@@ -276,7 +286,7 @@ func (a *StreamAssembler) responsesItem(item jobj, index int, hasIndex, final bo
 			args = item.text("input")
 		}
 		if args != "" {
-			call.finals = append(call.finals, args)
+			a.addFinal(call, args)
 		}
 	}
 	return true
@@ -311,8 +321,9 @@ func (a *StreamAssembler) feedAnthropic(typ string, top jobj) (bool, bool) {
 		for _, tc := range anthropicToolUses(content) {
 			call := a.newCall()
 			call.id = tc.ID
-			call.names = append(call.names, tc.Name)
+			a.addName(call, tc.Name)
 			call.initial = tc.Arguments
+			a.size += len(tc.Arguments)
 			found = true
 		}
 		if found {
@@ -329,8 +340,9 @@ func (a *StreamAssembler) feedAnthropic(typ string, top jobj) (bool, bool) {
 		call := a.newCall()
 		a.blocks[idx] = call
 		call.id = cb.str("id")
-		call.names = append(call.names, cb.str("name"))
+		a.addName(call, cb.str("name"))
 		call.initial = cb["input"]
+		a.size += len(call.initial)
 		a.format = FormatAnthropic
 		return true, false
 	case "content_block_delta":
@@ -344,7 +356,7 @@ func (a *StreamAssembler) feedAnthropic(typ string, top jobj) (bool, bool) {
 			// A delta for a block we aren't tracking, e.g. server_tool_use.
 			return false, false
 		}
-		call.args.WriteString(d.str("partial_json"))
+		a.addArgs(call, d.str("partial_json"))
 		return true, false
 	case "message_stop":
 		return false, true
@@ -354,8 +366,51 @@ func (a *StreamAssembler) feedAnthropic(typ string, top jobj) (bool, bool) {
 
 func (a *StreamAssembler) newCall() *streamedCall {
 	c := &streamedCall{}
+	a.size += callOverhead
 	a.calls = append(a.calls, c)
 	return c
+}
+
+// What a call and a piece of a name take beside their text, roughly, so
+// that a stream of endless empty calls has a size too.
+const (
+	callOverhead = 256
+	nameOverhead = 16
+)
+
+// Size is roughly the memory that the calls seen so far take.
+func (a *StreamAssembler) Size() int { return a.size }
+
+func (a *StreamAssembler) addFragment(c *streamedCall, name string) {
+	c.fragments = append(c.fragments, name)
+	a.size += len(name) + nameOverhead
+}
+
+func (a *StreamAssembler) addName(c *streamedCall, name string) {
+	if slices.Contains(c.names, name) {
+		return
+	}
+	c.names = append(c.names, name)
+	a.size += len(name) + nameOverhead
+}
+
+func (a *StreamAssembler) addArgs(c *streamedCall, text string) {
+	c.args.WriteString(text)
+	a.size += len(text)
+}
+
+// addFinal notes arguments that the stream states whole. It states them up
+// to three times after having sent them in parts.
+func (a *StreamAssembler) addFinal(c *streamedCall, text string) {
+	if slices.Contains(c.finals, text) {
+		return
+	}
+	if parts := c.args.String(); parts == text {
+		text = parts // the same memory
+	} else {
+		a.size += len(text)
+	}
+	c.finals = append(c.finals, text)
 }
 
 // ToolNames returns every name the calls seen so far could have. It holds

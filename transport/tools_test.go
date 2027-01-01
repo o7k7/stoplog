@@ -21,6 +21,7 @@ func defs(t *testing.T, lists ...string) map[string]ToolDefinition {
 func TestExtractToolDefinitions_EveryShape(t *testing.T) {
 	got := defs(t,
 		`[{"type":"function","function":{"name":"chat_tool","description":"Chat style.","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}},
+		  {"type":"custom","custom":{"name":"custom_tool","description":"Custom style.","format":{"type":"text"}}},
 		  {"type":"function","name":"responses_tool","description":"Responses style.","parameters":{"type":"object"}},
 		  {"name":"anthropic_tool","description":"Anthropic style.","input_schema":{"type":"object"}},
 		  {"type":"web_search_20250305","name":"web_search","max_uses":3},
@@ -30,7 +31,7 @@ func TestExtractToolDefinitions_EveryShape(t *testing.T) {
 		`[{"name":"legacy_function","description":"Legacy style.","parameters":{}}]`)
 
 	want := map[string]string{
-		"chat_tool": "Chat style.", "responses_tool": "Responses style.", "anthropic_tool": "Anthropic style.",
+		"chat_tool": "Chat style.", "custom_tool": "Custom style.", "responses_tool": "Responses style.", "anthropic_tool": "Anthropic style.",
 		"web_search": "", "mcp:github": "", "file_search": "", "legacy_function": "Legacy style.",
 	}
 	if len(got) != len(want) {

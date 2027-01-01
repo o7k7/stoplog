@@ -11,12 +11,20 @@ import (
 	"github.com/o7k7/stoplog/transport"
 )
 
-// maxHeldBytes bounds how much of a stream the gate holds back while a tool
-// call is still arriving. Past it the gate checks what it has (the name is
-// known from the first event, so allowlist and quarantine still apply) and,
-// unless that blocks, releases everything rather than buffer without limit.
-// A var so tests can lower it.
+// maxHeldBytes bounds what the gate keeps in memory of a stream while a
+// tool call is still arriving: the events held back, which are packed (see
+// eventQueue), and apart from them the text of the calls. Past it the gate
+// checks what it has (the name is known from the first event, so allowlist
+// and quarantine still apply) and, unless that blocks, releases everything
+// rather than buffer without limit. A var so tests can lower it.
 var maxHeldBytes = 4 << 20
+
+// budgetBlock is how much of a tool call may be checked in one
+// Config.DetectionTimeout. A longer one gets that time again for every
+// further block: reading it takes longer, and a call that ran out of time
+// would go out unchecked just for being long. Nothing waits for it but a
+// call that took the model far longer to write.
+const budgetBlock = 32 << 10
 
 // keepAliveInterval is how long the client may go without bytes while the
 // gate holds a long tool call. Past it, an SSE comment (ignored by every
@@ -65,8 +73,8 @@ type toolCallGate struct {
 	readBuf  []byte
 	pending  bytes.Buffer // bytes read but not yet a complete event
 	scanFrom int          // where in pending the event scan resumes
-	held     bytes.Buffer // events withheld while a tool call is open
-	out      bytes.Buffer // bytes ready for the client
+	held     eventQueue   // events withheld while a tool call is open
+	out      eventQueue   // bytes ready for the client
 	state    gateState
 	srcErr   error // sticky error (usually io.EOF) from src
 	lastSent time.Time
@@ -87,7 +95,7 @@ func newToolCallGate(src io.ReadCloser, req *http.Request, cfg Config, inspector
 }
 
 func (g *toolCallGate) Read(p []byte) (int, error) {
-	for g.out.Len() == 0 {
+	for g.out.empty() {
 		if g.srcErr != nil {
 			return 0, g.srcErr
 		}
@@ -141,11 +149,11 @@ func (g *toolCallGate) ingest(b []byte) {
 	case gateHolding:
 		// An event still incomplete counts too, or one huge event could
 		// grow pending without bound.
-		if g.pending.Len()+g.held.Len() > maxHeldBytes {
+		if g.holdsTooMuch() {
 			g.overflow()
 			return
 		}
-		if g.out.Len() == 0 && time.Since(g.lastSent) >= keepAliveInterval {
+		if g.out.empty() && time.Since(g.lastSent) >= keepAliveInterval {
 			g.out.Write(keepAliveComment)
 		}
 	case gatePassing:
@@ -174,13 +182,18 @@ func (g *toolCallGate) handleEvent(ev []byte) {
 	}
 
 	g.held.Write(ev)
-	if g.held.Len() > maxHeldBytes {
+	g.held.pack()
+	if g.holdsTooMuch() {
 		g.overflow()
 		return
 	}
 	if done {
 		g.decide()
 	}
+}
+
+func (g *toolCallGate) holdsTooMuch() bool {
+	return g.pending.Len()+g.held.size() > maxHeldBytes || g.asm.Size() > maxHeldBytes
 }
 
 // finish runs once src is exhausted (or failed): whatever partial event is
@@ -202,8 +215,7 @@ func (g *toolCallGate) decide() {
 	if g.check() {
 		return
 	}
-	g.out.Write(g.held.Bytes())
-	g.held.Reset()
+	g.out.take(&g.held)
 	g.asm.Reset()
 	g.state = gatePassing
 }
@@ -219,15 +231,14 @@ func (g *toolCallGate) overflow() {
 		return
 	}
 	if d, ok := g.inspector.(OversizeDecider); ok {
-		if block, reason := d.OversizedToolCall(g.req, g.asm.ToolNames(), g.held.Len()+g.pending.Len()); block {
+		if block, reason := d.OversizedToolCall(g.req, g.asm.ToolNames(), g.held.total+g.pending.Len()); block {
 			log.Printf("streamed tool call over %d bytes blocked unchecked: %s %s: %v", maxHeldBytes, g.req.Method, g.req.URL.Path, reason)
 			g.block(reason)
 			return
 		}
 	}
 	log.Printf("streamed tool-call check incomplete (over %d bytes held), releasing: %s %s", maxHeldBytes, g.req.Method, g.req.URL.Path)
-	g.out.Write(g.held.Bytes())
-	g.held.Reset()
+	g.out.take(&g.held)
 	g.out.Write(g.pending.Bytes())
 	g.pending.Reset()
 	g.state = gateReleased
@@ -238,7 +249,9 @@ func (g *toolCallGate) overflow() {
 // it blocked. A check over budget fails open, like every other check.
 func (g *toolCallGate) check() bool {
 	body := g.asm.ResponseBody()
-	res, ok := inspectBounded(g.cfg, g.inspector, g.req, body)
+	cfg := g.cfg
+	cfg.DetectionTimeout *= time.Duration(1 + len(body)/budgetBlock)
+	res, ok := inspectBounded(cfg, g.inspector, g.req, body)
 	if !ok {
 		log.Printf("streamed tool-call detection skipped (budget exceeded): %s %s", g.req.Method, g.req.URL.Path)
 		if block, reason := notifySkipped(g.inspector, g.req, "streamed response", len(body)); block {
@@ -263,13 +276,25 @@ func (g *toolCallGate) check() bool {
 // that says what was stopped, whenever such an ending can be built for it
 // (see messageEvents).
 func (g *toolCallGate) block(reason error) {
-	ending := sseBlockEvent(g.blockFormat(), reason, nextSequence(g.held.Bytes()))
+	// What goes out instead is made from the first event held, the one with
+	// the token counts (Anthropic) and the last sequence number.
+	var held []byte
+	sequence := 0
+	g.held.events(func(ev []byte) {
+		if len(held) == 0 || bytes.Contains(ev, []byte(`"message_delta"`)) {
+			held = append(held, ev...)
+		}
+		if n := nextSequence(ev); n > 0 {
+			sequence = n
+		}
+	})
+	ending := sseBlockEvent(g.blockFormat(), reason, sequence)
 	if g.cfg.OnBlock == BlockWithMessage {
-		if events, ok := messageEvents(g.asm.Format(), g.held.Bytes(), answerNotice(reason), g.sentText); ok {
+		if events, ok := messageEvents(g.asm.Format(), held, answerNotice(reason), g.sentText); ok {
 			ending = events
 		}
 	}
-	g.held.Reset()
+	g.held.reset()
 	g.pending.Reset()
 	g.out.Write(ending)
 	g.state = gateBlocked

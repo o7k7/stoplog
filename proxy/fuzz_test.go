@@ -15,6 +15,7 @@ import (
 // when nothing is blocked, the client gets exactly the bytes the provider
 // sent — same bytes, same order, nothing lost or duplicated.
 func FuzzGatePassthrough(f *testing.F) {
+	lowerPackBlock(f, 40)
 	f.Add([]byte(openAIText+openAIToolCall+openAIDone), false)
 	f.Add([]byte(anthropicText+anthropicToolCall), true)
 	f.Add([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\r\n\r\ndata: [DONE]"), false)

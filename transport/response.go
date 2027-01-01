@@ -22,8 +22,8 @@ var errNotObject = errors.New("response body is not a JSON object")
 // of the body, not of the upstream. The provider argument is ignored and
 // kept only for compatibility.
 //
-//   - Chat Completions: choices[].message.tool_calls, and the legacy
-//     choices[].message.function_call
+//   - Chat Completions: choices[].message.tool_calls (functions and custom
+//     tools), and the legacy choices[].message.function_call
 //   - Responses API: output[] items the agent executes (see responsesCall)
 //   - Anthropic Messages: content[] tool_use blocks
 //
@@ -83,6 +83,15 @@ func chatMessageToolCalls(msg jobj) []ToolCall {
 	if tcs, ok := asArr(msg["tool_calls"]); ok {
 		for _, raw := range tcs {
 			tc, _ := asObj(raw)
+			if isCustomCall(tc.str("type"), tc.present("custom"), tc.present("function")) {
+				custom, _ := asObj(tc["custom"])
+				calls = append(calls, ToolCall{
+					ID:        tc.str("id"),
+					Name:      custom.str("name"),
+					Arguments: quoteText(custom.text("input")),
+				})
+				continue
+			}
 			fn, _ := asObj(tc["function"])
 			calls = append(calls, ToolCall{
 				ID:        tc.str("id"),
@@ -96,6 +105,13 @@ func chatMessageToolCalls(msg jobj) []ToolCall {
 		calls = append(calls, ToolCall{Name: fn.str("name"), Arguments: json.RawMessage(fn.text("arguments"))})
 	}
 	return calls
+}
+
+// isCustomCall reports whether an entry of tool_calls is a call to a custom
+// tool, {"type":"custom","custom":{name, input}}, whose input is free text,
+// and not one to a function. A gateway may leave the type out.
+func isCustomCall(typ string, hasCustom, hasFunction bool) bool {
+	return hasCustom && (typ == "custom" || !hasFunction)
 }
 
 // anthropicToolUses reads the tool_use blocks of an Anthropic content array.
