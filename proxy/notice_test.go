@@ -465,6 +465,7 @@ func TestLoadConfig_OnBlock(t *testing.T) {
 // arbitrary input: whatever the stream, once Stoplog blocks, nothing an SDK
 // would read as a tool call is in what the client gets.
 func FuzzGateBlockedMessage(f *testing.F) {
+	lowerPackBlock(f, 40)
 	f.Add([]byte(openAIText+openAIToolCall+openAIDone), false)
 	f.Add([]byte(anthropicText+anthropicToolCall), true)
 	f.Add([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{}]}}]}\r\n\r\ndata: [DONE]"), false)

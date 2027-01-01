@@ -52,8 +52,8 @@ All checks run in-process — no network call, no data leaves your environment.
 | `user_token_budget_exceeded` | One end user (`X-Stoplog-User`) has used the tokens a user may use in a day, across all their sessions | `USER_TOKEN_BUDGET` |
 | `tool_definition_changed` | A request offers the model a tool under a known name with a description or parameters Stoplog has not seen for it | `WATCH_TOOL_DEFINITIONS` |
 | `quarantined_tool` | Tool on the auto-quarantine list (control plane only) | — |
-| `detection_skipped` | A check ran out of its 8 ms budget, so that request or response went through unchecked (or was refused, if listed in `FAIL_CLOSED_TYPES`) | — |
-| `oversized_tool_call` | A streamed tool call grew past 4 MB before it was complete, so its arguments could not be checked | — |
+| `detection_skipped` | A check ran out of its 8 ms budget (a streamed tool call gets 8 ms more for every 32 KB), so that request or response went through unchecked (or was refused, if listed in `FAIL_CLOSED_TYPES`) | — |
+| `oversized_tool_call` | A streamed tool call was too long to hold until it was complete (4 MB of arguments, or from about 500 KB when they come a few characters at a time), so its arguments could not be checked | — |
 | custom | User-defined regex matched against any argument string | `CUSTOM_ARG_PATTERNS` |
 
 A tool call produces at most one finding of each type, quoting a short snippet around what matched.
@@ -428,7 +428,7 @@ Three extension points, all implemented by `detect.ProxyDetector`:
 
 3. **Streaming responses** — text streams through chunk by chunk, each about 0.1 ms later than without Stoplog. Once a tool call starts, its events are held back until the stream ends, assembled, and run through the same `Inspect` (an agent can't execute a tool call before its arguments are complete, so this costs it nothing). A blocked call never reaches the agent: it gets an SSE error event instead, which the OpenAI and Anthropic SDKs raise as an API error, or with `ON_BLOCK=message` a text that says why, after which the stream ends normally. The stream is also tapped asynchronously (sliding 256 KB window) so token usage is credited to the session.
 
-Both response paths read OpenAI Chat Completions (`tool_calls` and legacy `function_call`), the OpenAI Responses API (client-side `*_call` items such as `function_call`, `local_shell_call`, `computer_call`, `custom_tool_call`), and Anthropic Messages (`tool_use`). The format is recognized from the response itself, so an OpenAI-compatible gateway in front of either provider works too. Tool calls the provider executes itself (web search, code interpreter, hosted MCP) are not checked: by the time they reach the sidecar they have already run.
+Both response paths read OpenAI Chat Completions (`tool_calls`, for functions and custom tools, and legacy `function_call`), the OpenAI Responses API (client-side `*_call` items such as `function_call`, `local_shell_call`, `computer_call`, `custom_tool_call`), and Anthropic Messages (`tool_use`). The format is recognized from the response itself, so an OpenAI-compatible gateway in front of either provider works too. Tool calls the provider executes itself (web search, code interpreter, hosted MCP) are not checked: by the time they reach the sidecar they have already run.
 
 ---
 

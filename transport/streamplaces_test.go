@@ -1,6 +1,9 @@
 package transport
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // However a gateway gives ids to the events of a stream, they are about one
 // call.
@@ -54,5 +57,27 @@ func TestStreamAssembler_VariantsAndChoices(t *testing.T) {
 		if names := a.ToolNames(); len(names) != 2 || names[0] != "pay" {
 			t.Errorf("names %q", names)
 		}
+	}
+}
+
+// A Responses stream states a call's arguments four times. They take
+// memory once.
+func TestStreamAssembler_Size(t *testing.T) {
+	args := strings.Repeat("x", 10_000)
+	item := `{"type":"function_call","id":"fc_1","call_id":"c1","name":"pay","arguments":"` + args + `"}`
+	a := NewStreamAssembler(OpenAI)
+	a.Feed("", []byte(`{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"`+args+`"}`))
+	a.Feed("", []byte(`{"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"arguments":"`+args+`"}`))
+	a.Feed("", []byte(`{"type":"response.output_item.done","output_index":0,"item":`+item+`}`))
+	a.Feed("", []byte(`{"type":"response.completed","response":{"output":[`+item+`]}}`))
+	if n := a.Size(); n < 10_000 || n > 11_000 {
+		t.Errorf("a call with 10000 bytes of arguments has the size %d", n)
+	}
+	if a.Reset(); a.Size() != 0 {
+		t.Errorf("size %d after a reset", a.Size())
+	}
+	a.Feed("", []byte(`{"type":"response.output_item.added","item":{"type":"function_call"}}`))
+	if n := a.Size(); n < 200 {
+		t.Errorf("an empty call has the size %d, and takes more memory than that", n)
 	}
 }
