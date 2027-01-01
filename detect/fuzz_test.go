@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
@@ -40,6 +41,26 @@ func FuzzCanonicalizeArgs(f *testing.F) {
 		// idempotency: re-canonicalizing a valid canonical form must not change it
 		if len(result) > 0 {
 			_ = canonicalizeArgs(json.RawMessage(result))
+		}
+	})
+}
+
+// However a call is written, writing it the exact way a second time changes
+// nothing, and neither does spacing.
+func FuzzExactArgs(f *testing.F) {
+	for _, s := range []string{`{"b":2,"a":1}`, `{"n":[48.00,4.8e1,-0.0,1e-7,12345678901234567890.10]}`, `null`, ``, `{bad`, `{} {}`, `1E400`} {
+		f.Add([]byte(s))
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		once := exactArgs(raw)
+		if again := exactArgs(json.RawMessage(once)); again != once {
+			t.Errorf("%q became %q and then %q", raw, once, again)
+		}
+		var spaced bytes.Buffer
+		if json.Indent(&spaced, raw, " ", "\t") == nil {
+			if got := exactArgs(spaced.Bytes()); got != once {
+				t.Errorf("%q is %q, with other spacing %q", raw, once, got)
+			}
 		}
 	})
 }

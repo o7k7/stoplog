@@ -39,6 +39,12 @@ type ToolCall struct {
 	// two can be put back in the order they happened. Zero when the call
 	// came from somewhere without a history (a response body).
 	Seq int
+	// Choice is the alternative answer that the call is in, when a model
+	// was asked for several (Chat Completions' n).
+	Choice int
+	// Variant marks another way to read the streamed call that the entry
+	// before it stands for, and not a further call (see StreamAssembler).
+	Variant bool
 	// Key identifies the call within its session across requests, when
 	// whoever read the history has worked that out (see detect.CallKeys).
 	Key string

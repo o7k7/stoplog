@@ -204,6 +204,16 @@ func (h *History) Results() []ToolResult {
 	return h.resultsOut
 }
 
+// ResultIDs returns the ids of the calls that the tool results in the
+// history answer, without reading the results.
+func (h *History) ResultIDs() []string {
+	ids := make([]string, len(h.results))
+	for i, r := range h.results {
+		ids[i] = r.id
+	}
+	return ids
+}
+
 // UserText returns everything the user wrote in the conversation, one
 // message per line. Tool results sent in a user turn are not part of it.
 // It is the whole conversation's text also when the History holds only

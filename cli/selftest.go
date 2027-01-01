@@ -71,6 +71,7 @@ const (
 func testCommand(w io.Writer, b Build) int {
 	policy := detect.LoadPolicy()
 	problems := append(unreadablePatterns(policy), unreadableLimits()...)
+	problems = append(problems, unreadableNoRepeat()...)
 	problems = append(problems, unreadableLabels()...)
 	problems = append(problems, unreadableUserBudget()...)
 	fromControlPlane, source := false, "your environment settings"
@@ -125,6 +126,8 @@ func runSelfTest(policy detect.Policy, b Build) ([]testResult, error) {
 
 	limit, limitTool, limitSkip := limitToTry(policy)
 	_, limitBlocks := policy.FailClosedTypes[detect.CallLimitExceeded]
+	repeatTool := toolNotToRepeat(policy)
+	_, repeatBlocks := policy.FailClosedTypes[detect.RepeatedAction]
 
 	cases := []struct {
 		name, finding string
@@ -165,6 +168,12 @@ func runSelfTest(policy detect.Policy, b Build) ([]testResult, error) {
 			off:  when(len(policy.CallLimits) == 0, "CALL_LIMITS is empty"),
 			skip: limitSkip,
 			run:  func() (outcome, error) { return t.tryLimit(limitTool, limit.Max, limitBlocks) },
+		},
+		{
+			name: "same action made twice", finding: detect.RepeatedAction,
+			off:  when(len(policy.NoRepeat) == 0, "NO_REPEAT is empty"),
+			skip: when(repeatTool == "", "NO_REPEAT covers no tool that is allowed"),
+			run:  func() (outcome, error) { return t.tryRepeat(repeatTool, repeatBlocks) },
 		},
 		{
 			name: "session over its token budget", finding: "token_budget_exceeded",
@@ -263,6 +272,24 @@ func limitToTry(policy detect.Policy) (limit detect.CallLimit, tool, skip string
 	return detect.CallLimit{}, "", "no limit covers a tool that is allowed"
 }
 
+// toolNotToRepeat picks a tool that NO_REPEAT covers and the policy allows,
+// or "" when there is none.
+func toolNotToRepeat(policy detect.Policy) string {
+	names := slices.Collect(maps.Keys(policy.ToolLabels))
+	for target := range policy.NoRepeat {
+		if !strings.HasPrefix(target, "@") {
+			names = append(names, target)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if policy.MustNotRepeat(name) && usable(policy, name) {
+			return name
+		}
+	}
+	return ""
+}
+
 // settingProblems lists the settings that don't do what they say.
 func settingProblems(policy detect.Policy, results []testResult, b Build) []string {
 	var problems []string
@@ -297,25 +324,32 @@ func settingProblems(policy detect.Policy, results []testResult, b Build) []stri
 	if len(policy.RoleGrants) > 0 && !b.uses("AGENT_ROLE_GRANTS") {
 		problems = append(problems, "AGENT_ROLE_GRANTS is set, but this build does not check roles. It limits nothing.")
 	}
-	labelLimits := false
+	type labelUse struct{ setting, label string }
+	var labelUses []labelUse
 	for _, l := range policy.CallLimits {
-		if l.Label == "" {
-			continue
-		}
-		labelLimits = true
-		labelled := false
-		for tool := range policy.ToolLabels {
-			labelled = labelled || policy.HasLabel(tool, l.Label)
-		}
-		switch {
-		case !slices.Contains(detect.ToolLabelNames, l.Label):
-			problems = append(problems, fmt.Sprintf("CALL_LIMITS names the label %q, which no build knows. The labels are %s.", l.Label, strings.Join(detect.ToolLabelNames, ", ")))
-		case !labelled:
-			problems = append(problems, fmt.Sprintf("CALL_LIMITS limits tools labelled %q, but TOOL_LABELS gives no tool that label. It limits nothing.", l.Label))
+		if l.Label != "" {
+			labelUses = append(labelUses, labelUse{"CALL_LIMITS", l.Label})
 		}
 	}
-	if len(policy.ToolLabels) > 0 && !labelLimits && !b.uses("TOOL_LABELS") {
-		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels unless CALL_LIMITS names one (\"@changes:20\"). They change nothing.")
+	for _, target := range slices.Sorted(maps.Keys(policy.NoRepeat)) {
+		if label, ok := strings.CutPrefix(target, "@"); ok {
+			labelUses = append(labelUses, labelUse{"NO_REPEAT", label})
+		}
+	}
+	for _, u := range labelUses {
+		labelled := false
+		for tool := range policy.ToolLabels {
+			labelled = labelled || policy.HasLabel(tool, u.label)
+		}
+		switch {
+		case !slices.Contains(detect.ToolLabelNames, u.label):
+			problems = append(problems, fmt.Sprintf("%s names the label %q, which no build knows. The labels are %s.", u.setting, u.label, strings.Join(detect.ToolLabelNames, ", ")))
+		case !labelled:
+			problems = append(problems, fmt.Sprintf("%s is set for tools labelled %q, but TOOL_LABELS gives no tool that label. It covers nothing.", u.setting, u.label))
+		}
+	}
+	if len(policy.ToolLabels) > 0 && len(labelUses) == 0 && !b.uses("TOOL_LABELS") {
+		problems = append(problems, "TOOL_LABELS is set, but no check in this build uses labels unless CALL_LIMITS (\"@changes:20\") or NO_REPEAT (\"@changes\") names one. They change nothing.")
 	}
 	problems = append(problems, unknownLabels(policy)...)
 	if len(policy.AllowedAfterOutside) > 0 && !b.uses("ALLOWED_AFTER_OUTSIDE") {
@@ -374,6 +408,20 @@ func unreadableLimits() []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("CALL_LIMITS: %s could not be read and is ignored. Each entry needs the form target:max, where the target is a tool, @label or *, and max is at least 1.", strings.Join(bad, ", "))}
+}
+
+// unreadableNoRepeat reports NO_REPEAT entries that LoadPolicy dropped.
+func unreadableNoRepeat() []string {
+	var bad []string
+	for _, e := range detect.SplitNoRepeat(os.Getenv("NO_REPEAT")) {
+		if len(detect.ParseNoRepeat(e)) == 0 {
+			bad = append(bad, e)
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("NO_REPEAT: %s can't be used and is ignored. Each entry is a tool or @label; it can't cover every tool, because reading the same thing twice is ordinary.", strings.Join(bad, ", "))}
 }
 
 // unreadableLabels reports TOOL_LABELS entries that give no tool a label:
@@ -629,6 +677,44 @@ func (t *selfTest) tryLimit(tool string, max int, blocks bool) (outcome, error) 
 	for _, stream := range []bool{false, true} {
 		t.provider.answerWithCall(tool, "notes-next.txt", stream)
 		got, err := t.ask(t.newSession(), "", history(max, stream), detect.CallLimitExceeded, tool)
+		if err != nil {
+			return missed, err
+		}
+		worst = min(worst, got)
+	}
+	return worst, nil
+}
+
+// tryRepeat makes the same call to tool twice in a session. As in
+// tryLimit, a check that blocks is tried on the provider's answer, and one
+// that only logs on a session that has made both calls.
+func (t *selfTest) tryRepeat(tool string, blocks bool) (outcome, error) {
+	history := func(calls int, stream bool) []byte {
+		messages := []any{userMessage}
+		for i := range calls {
+			id := fmt.Sprintf("call_%d", i)
+			messages = append(messages,
+				map[string]any{"role": "assistant", "tool_calls": []any{toolCall(id, tool, "order 1")}},
+				map[string]any{"role": "tool", "tool_call_id": id, "content": "Error"})
+		}
+		return mustJSON(map[string]any{"model": "stoplog-test", "stream": stream, "messages": messages})
+	}
+	if !blocks {
+		t.provider.answerWithText(0)
+		got, err := t.ask(t.newSession(), "", history(2, false), detect.RepeatedAction, "")
+		// Another check (a loop, a call limit) can refuse this request. By
+		// then the agent has made both calls, so that is not a block.
+		if err == nil && got == blocked {
+			if got = missed; t.findings.has(detect.RepeatedAction) {
+				got = logged
+			}
+		}
+		return got, err
+	}
+	worst := blocked
+	for _, stream := range []bool{false, true} {
+		t.provider.answerWithCall(tool, "order 1", stream)
+		got, err := t.ask(t.newSession(), "", history(1, stream), detect.RepeatedAction, tool)
 		if err != nil {
 			return missed, err
 		}

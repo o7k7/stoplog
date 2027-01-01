@@ -23,6 +23,7 @@ type PolicyDTO struct {
 
 	AllowedAfterOutside []string       `json:"allowed_after_outside,omitempty"`
 	CallLimits          []CallLimitDTO `json:"call_limits,omitempty"`
+	NoRepeat            []string       `json:"no_repeat,omitempty"`
 }
 
 // CallLimitDTO is the JSON form of CallLimit. Exactly one of Tool and Label
@@ -57,6 +58,7 @@ func (p Policy) ToDTO() PolicyDTO {
 		ToolLabels:       setsToSlices(p.ToolLabels),
 
 		AllowedAfterOutside: setToSlice(p.AllowedAfterOutside),
+		NoRepeat:            setToSlice(p.NoRepeat),
 	}
 	for _, l := range p.CallLimits {
 		dto.CallLimits = append(dto.CallLimits, CallLimitDTO(l))
@@ -89,6 +91,7 @@ func (dto PolicyDTO) ToPolicy() Policy {
 		ToolLabels:       slicesToSets(dto.ToolLabels),
 
 		AllowedAfterOutside: sliceToSet(dto.AllowedAfterOutside),
+		NoRepeat:            noRepeatSet(dto.NoRepeat),
 	}
 	// An entry that names no target, or both kinds, or allows no call, is
 	// skipped, as ParseCallLimits skips it.

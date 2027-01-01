@@ -58,6 +58,7 @@ type streamedCall struct {
 	id        string
 	fragments []string // Chat name deltas, which SDKs concatenate
 	names     []string // complete names stated by the stream
+	choice    int      // the Chat Completions choice it belongs to
 	args      strings.Builder
 	finals    []string        // complete arguments stated by the stream
 	initial   json.RawMessage // Anthropic content_block_start input
@@ -145,7 +146,7 @@ func (a *StreamAssembler) feedChat(top jobj) bool {
 			tcs, ok := asArr(delta["tool_calls"])
 			if !ok {
 				// Unreadable: check it as a nameless call rather than skip it.
-				a.newCall()
+				a.newCall().choice = ci
 			}
 			for _, r := range tcs {
 				tc, _ := asObj(r)
@@ -193,6 +194,7 @@ func (a *StreamAssembler) chatCall(choice, index int, hasIndex bool, id string) 
 	if cur.id == "" {
 		cur.id = id
 	}
+	cur.choice = choice
 	a.chatLast[choice] = cur
 	return cur
 }
@@ -201,7 +203,8 @@ func (a *StreamAssembler) feedResponses(typ string, top jobj) (bool, bool) {
 	switch typ {
 	case "response.output_item.added", "response.output_item.done":
 		item, _ := asObj(top["item"])
-		if !a.responsesItem(top, item, typ == "response.output_item.done") {
+		idx, hasIdx := asIndex(top["output_index"])
+		if !a.responsesItem(item, idx, hasIdx, typ == "response.output_item.done") {
 			return false, false
 		}
 	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
@@ -219,9 +222,9 @@ func (a *StreamAssembler) feedResponses(typ string, top jobj) (bool, bool) {
 		resp, _ := asObj(top["response"])
 		output, _ := asArr(resp["output"])
 		found := false
-		for _, raw := range output {
+		for i, raw := range output {
 			item, _ := asObj(raw)
-			if a.responsesItem(nil, item, true) {
+			if a.responsesItem(item, i, true, true) {
 				found = true
 			}
 		}
@@ -235,8 +238,9 @@ func (a *StreamAssembler) feedResponses(typ string, top jobj) (bool, bool) {
 
 // responsesItem records a Responses output item if it's a client-side
 // call. final marks an item stated in full (output_item.done or the final
-// response), whose arguments are checked as given.
-func (a *StreamAssembler) responsesItem(ev, item jobj, final bool) bool {
+// response), whose arguments are checked as given. index is the item's
+// place in the output, if the stream says it.
+func (a *StreamAssembler) responsesItem(item jobj, index int, hasIndex, final bool) bool {
 	tc, ok := responsesCall(item)
 	if !ok {
 		return false
@@ -244,14 +248,22 @@ func (a *StreamAssembler) responsesItem(ev, item jobj, final bool) bool {
 	a.format = FormatResponses
 	id := item.str("id")
 	call := a.items[id]
-	if call == nil || id == "" {
-		call = a.newCall()
-		if id != "" {
-			a.items[id] = call
+	if call == nil && final && hasIndex {
+		// A gateway may leave the item's id out, or make up another for
+		// each event. Its place in the output and the call's own id still
+		// say that two events are about one call.
+		if c := a.outputs[index]; c != nil && (c.id == "" || c.id == tc.ID) {
+			call = c
 		}
 	}
-	if idx, ok := asIndex(ev["output_index"]); ok {
-		a.outputs[idx] = call
+	if call == nil {
+		call = a.newCall()
+	}
+	if id != "" {
+		a.items[id] = call
+	}
+	if hasIndex {
+		a.outputs[index] = call
 	}
 	if call.id == "" {
 		call.id = tc.ID
@@ -346,6 +358,16 @@ func (a *StreamAssembler) newCall() *streamedCall {
 	return c
 }
 
+// ToolNames returns every name the calls seen so far could have. It holds
+// an empty one for a call whose name has not arrived.
+func (a *StreamAssembler) ToolNames() []string {
+	var names []string
+	for _, c := range a.calls {
+		names = append(names, c.nameVariants()...)
+	}
+	return names
+}
+
 // nameVariants is every name an SDK could end up with for c.
 func (c *streamedCall) nameVariants() []string {
 	var v []string
@@ -396,10 +418,13 @@ func (a *StreamAssembler) ResponseBody() []byte {
 		freeText       bool
 	}
 	var vs []variant
+	places := []place{}
 	for _, c := range a.calls {
+		first := len(vs)
 		for _, name := range c.nameVariants() {
 			for _, args := range c.argVariants() {
 				vs = append(vs, variant{c.id, name, args, c.freeText})
+				places = append(places, place{Choice: c.choice, Variant: len(places) > first})
 			}
 		}
 	}
@@ -413,7 +438,7 @@ func (a *StreamAssembler) ResponseBody() []byte {
 			}
 			content = append(content, map[string]any{"type": "tool_use", "id": v.id, "name": v.name, "input": input})
 		}
-		body, _ := json.Marshal(map[string]any{"content": content})
+		body, _ := json.Marshal(map[string]any{"content": content, placesKey: places})
 		return body
 	}
 
@@ -430,6 +455,7 @@ func (a *StreamAssembler) ResponseBody() []byte {
 	}
 	body, _ := json.Marshal(map[string]any{
 		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"tool_calls": toolCalls}}},
+		placesKey: places,
 	})
 	return body
 }

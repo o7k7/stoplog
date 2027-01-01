@@ -229,13 +229,16 @@ func talkPolicy(r *rand.Rand) Policy {
 		p.AllowedTools["fetch"] = struct{}{}
 	}
 	p.FailClosedTypes = map[string]struct{}{}
-	for _, typ := range []string{"unauthorized_tool", "recursive_loop", "path_traversal", CallLimitExceeded, "indirect_prompt_injection", "privilege_escalation", "data_exfiltration_chained"} {
+	for _, typ := range []string{"unauthorized_tool", "recursive_loop", "path_traversal", CallLimitExceeded, RepeatedAction, "indirect_prompt_injection", "privilege_escalation", "data_exfiltration_chained"} {
 		if r.Intn(4) == 0 {
 			p.FailClosedTypes[typ] = struct{}{}
 		}
 	}
 	if r.Intn(2) == 0 {
 		p.CallLimits = ParseCallLimits("read:3;*:9")
+	}
+	if r.Intn(2) == 0 {
+		p.NoRepeat = ParseNoRepeat("write,step")
 	}
 	return p
 }
@@ -607,6 +610,7 @@ func TestPolicyStore_VersionChangesOnlyWithThePolicy(t *testing.T) {
 		func(p *Policy) { p.ArgPatterns = parseArgPatterns("secret:low:tok_[a-z]+") },
 		func(p *Policy) { p.QuarantinedTools = map[string]struct{}{"t": {}} },
 		func(p *Policy) { p.CallLimits = ParseCallLimits("a:1") },
+		func(p *Policy) { p.NoRepeat = ParseNoRepeat("a") },
 	}
 	last := v1
 	for i, change := range changes {

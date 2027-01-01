@@ -110,7 +110,7 @@ type decidingInspector struct {
 	asked int
 }
 
-func (d *decidingInspector) OversizedToolCall(*http.Request, int) (bool, error) {
+func (d *decidingInspector) OversizedToolCall(*http.Request, []string, int) (bool, error) {
 	d.asked++
 	return d.block, io.ErrShortBuffer
 }

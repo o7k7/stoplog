@@ -36,10 +36,13 @@ func ExtractResponseToolCalls(_ Provider, body []byte) ([]ToolCall, error) {
 
 	var calls []ToolCall
 	if choices, ok := asArr(top["choices"]); ok {
-		for _, raw := range choices {
+		for i, raw := range choices {
 			c, _ := asObj(raw)
 			msg, _ := asObj(c["message"])
-			calls = append(calls, chatMessageToolCalls(msg)...)
+			for _, tc := range chatMessageToolCalls(msg) {
+				tc.Choice = i
+				calls = append(calls, tc)
+			}
 		}
 	}
 	if output, ok := asArr(top["output"]); ok {
@@ -53,7 +56,22 @@ func ExtractResponseToolCalls(_ Provider, body []byte) ([]ToolCall, error) {
 	if content, ok := asArr(top["content"]); ok {
 		calls = append(calls, anthropicToolUses(content)...)
 	}
+	var places []place
+	if json.Unmarshal(top[placesKey], &places) == nil && len(places) == len(calls) {
+		for i, p := range places {
+			calls[i].Choice, calls[i].Variant = p.Choice, p.Variant
+		}
+	}
 	return calls, nil
+}
+
+// placesKey is where StreamAssembler.ResponseBody says what the provider's
+// format has no room for: the Choice and Variant of each call, in order.
+const placesKey = "stoplog_places"
+
+type place struct {
+	Choice  int
+	Variant bool
 }
 
 // chatMessageToolCalls reads a Chat Completions assistant message's

@@ -19,7 +19,7 @@ import (
 var everySetting = []string{
 	"TOOL_ALLOWLIST", "ALLOWED_DOMAINS", "TOKEN_BUDGET", "LOOP_THRESHOLD", "MAX_FANOUT",
 	"AGENT_ROLE_GRANTS", "FAIL_CLOSED_TYPES", "STRIP_INJECTION", "CUSTOM_ARG_PATTERNS",
-	"SHELL_TOOLS", "TOOL_LABELS", "ALLOWED_AFTER_OUTSIDE", "CALL_LIMITS", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
+	"SHELL_TOOLS", "TOOL_LABELS", "ALLOWED_AFTER_OUTSIDE", "CALL_LIMITS", "NO_REPEAT", "CONTROLPLANE_URL", "CONTROLPLANE_API_KEY", "EVENTS_FILE", "UPSTREAM_URL",
 	"WATCH_TOOL_DEFINITIONS", "USER_TOKEN_BUDGET", "REREAD_HISTORY",
 }
 
@@ -104,6 +104,9 @@ func TestSelfTest_SettingsThatDoNotHold(t *testing.T) {
 		"exceptions":                {map[string]string{"ALLOWED_AFTER_OUTSIDE": "reply_email"}, "ALLOWED_AFTER_OUTSIDE"},
 		"limit on an unknown label": {map[string]string{"CALL_LIMITS": "@change:5"}, `CALL_LIMITS names the label "change"`},
 		"limit on an unused label":  {map[string]string{"CALL_LIMITS": "@changes:5", "TOOL_LABELS": "send_email:sends"}, `gives no tool that label`},
+		"no repeat, unknown label":  {map[string]string{"NO_REPEAT": "@change"}, `NO_REPEAT names the label "change"`},
+		"no repeat, unused label":   {map[string]string{"NO_REPEAT": "@changes", "TOOL_LABELS": "send_email:sends"}, `NO_REPEAT is set for tools labelled "changes", but TOOL_LABELS gives no tool that label`},
+		"no repeat of anything":     {map[string]string{"NO_REPEAT": "*,pay"}, "NO_REPEAT: * can't be used"},
 		"broken limit":              {map[string]string{"CALL_LIMITS": "send_email:5;pay:0;oops"}, "CALL_LIMITS: pay:0, oops could not be read"},
 		"strip injection":           {map[string]string{"STRIP_INJECTION": "true"}, "STRIP_INJECTION"},
 		"broken pattern":            {map[string]string{"CUSTOM_ARG_PATTERNS": "ok:high:abc;broken:high:("}, "1 of 2 entries"},
@@ -241,6 +244,37 @@ func TestSelfTest_CallLimits(t *testing.T) {
 	// A limit on a tool the allowlist refuses can't be reached either.
 	_, out = runTest(t, map[string]string{"CALL_LIMITS": "pay:2", "TOOL_ALLOWLIST": "read_file"})
 	wantLine(t, out, "SKIPPED", "no limit covers a tool that is allowed")
+}
+
+func TestSelfTest_NoRepeat(t *testing.T) {
+	_, defaults := runTest(t, nil)
+	wantLine(t, defaults, "OFF", detect.RepeatedAction)
+
+	for targets, labels := range map[string]string{"create_refund": "", "@changes": "create_refund:changes"} {
+		for block, want := range map[string]string{"": "LOGGED", detect.RepeatedAction: "BLOCKED"} {
+			code, out := runTest(t, map[string]string{"NO_REPEAT": targets, "TOOL_LABELS": labels, "FAIL_CLOSED_TYPES": block})
+			if code != 0 {
+				t.Errorf("%s, blocking %q: exit code %d, want 0\n%s", targets, block, code, out)
+			}
+			wantLine(t, out, want, detect.RepeatedAction)
+			wantLine(t, out, "ok", "normal tool call")
+		}
+	}
+
+	// A loop check that blocks refuses the request after the repeat. The
+	// agent has made both calls by then, so that is not a block.
+	_, out := runTest(t, map[string]string{"NO_REPEAT": "pay", "LOOP_THRESHOLD": "2", "FAIL_CLOSED_TYPES": "recursive_loop"})
+	wantLine(t, out, "LOGGED", detect.RepeatedAction)
+
+	// A tool the allowlist refuses can't be used to try it.
+	_, out = runTest(t, map[string]string{"NO_REPEAT": "pay", "TOOL_ALLOWLIST": "read_file"})
+	wantLine(t, out, "SKIPPED", "NO_REPEAT covers no tool that is allowed")
+
+	// Set to block, but no tool is named.
+	code, out := runTest(t, map[string]string{"FAIL_CLOSED_TYPES": detect.RepeatedAction})
+	if code != 1 || !strings.Contains(out, "repeated_action is set to block, but the check is off: NO_REPEAT is empty") {
+		t.Errorf("exit code %d\n%s", code, out)
+	}
 }
 
 // What the proxy says at start about TOOL_LABELS: nothing when every entry

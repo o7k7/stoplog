@@ -22,7 +22,8 @@ const LoopWindow = 20
 
 // CostTracker holds the stateful, per-session counters behind cost-runaway
 // and infinite-loop detection: cumulative token usage, repeated-call
-// hashes, sub-agent fan-out, and calls counted toward a CallLimit. All state is in-memory and keyed by
+// hashes, sub-agent fan-out, calls counted toward a CallLimit, and calls
+// that must not be made twice. All state is in-memory and keyed by
 // session ID; a multi-instance deployment would back this with Redis
 // instead, but a single sidecar process doesn't need that yet.
 type CostTracker struct {
@@ -32,7 +33,12 @@ type CostTracker struct {
 	fanout map[string]map[string]struct{}
 	// calls counts, per session, the calls made under each CallLimit
 	// target (see calllimit.go).
-	calls    map[string]map[string]int
+	calls map[string]map[string]int
+	// actions holds, per session, the calls made to tools in
+	// Policy.NoRepeat, by hash, and handed those the agent was given and
+	// has not answered yet, by ID (see repeat.go).
+	actions  map[string]map[string]action
+	handed   map[string]map[string]handedCall
 	lastSeen map[string]time.Time
 }
 
@@ -71,6 +77,8 @@ func NewCostTracker() *CostTracker {
 		loops:    make(map[string]*loopState),
 		fanout:   make(map[string]map[string]struct{}),
 		calls:    make(map[string]map[string]int),
+		actions:  make(map[string]map[string]action),
+		handed:   make(map[string]map[string]handedCall),
 		lastSeen: make(map[string]time.Time),
 	}
 	go c.evictLoop()
@@ -95,6 +103,8 @@ func (c *CostTracker) evict() {
 			delete(c.loops, id)
 			delete(c.fanout, id)
 			delete(c.calls, id)
+			delete(c.actions, id)
+			delete(c.handed, id)
 			delete(c.lastSeen, id)
 		}
 	}
@@ -102,6 +112,16 @@ func (c *CostTracker) evict() {
 
 func (c *CostTracker) touch(sessionID string) {
 	c.lastSeen[sessionID] = time.Now()
+}
+
+// Touch notes that a session is in use, so that what is counted for it is
+// kept through a stretch of requests that bring nothing new to count.
+func (c *CostTracker) Touch(sessionID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, known := c.lastSeen[sessionID]; known {
+		c.touch(sessionID)
+	}
 }
 
 // CheckTokenUsage adds tokens to the session's running total and flags it

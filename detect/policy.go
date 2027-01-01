@@ -65,6 +65,9 @@ type Policy struct {
 	// CallLimits cap how many calls a session may make to a tool, to the
 	// tools with a label, or to tools altogether (see calllimit.go).
 	CallLimits []CallLimit
+	// NoRepeat names the tools, and the labels as "@label", whose calls a
+	// session may not make twice with the same arguments (see repeat.go).
+	NoRepeat map[string]struct{}
 }
 
 // RunsCommands reports whether a tool executes shell commands: by the
@@ -235,6 +238,8 @@ const (
 // CALL_LIMITS caps the calls a session may make, as "target:max" entries
 // where a target is a tool, "@" and a label, or "*" for every tool (e.g.
 // "send_email:5;@changes:20;*:200").
+// NO_REPEAT lists the tools, or "@" and a label, that a session may not
+// call twice with the same arguments (e.g. "create_refund,@sends").
 func LoadPolicy() Policy {
 	return Policy{
 		AllowedTools:    toSet(os.Getenv("TOOL_ALLOWLIST")),
@@ -251,6 +256,7 @@ func LoadPolicy() Policy {
 
 		AllowedAfterOutside: toSet(os.Getenv("ALLOWED_AFTER_OUTSIDE")),
 		CallLimits:          ParseCallLimits(os.Getenv("CALL_LIMITS")),
+		NoRepeat:            ParseNoRepeat(os.Getenv("NO_REPEAT")),
 	}
 }
 
