@@ -154,6 +154,7 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 		now := time.Now()
 		p.memo.Touch(sessionID)
 		p.answered.Touch(sessionID)
+		p.cost.Touch(sessionID)
 
 		// One parse serves tier1 and tier2. As a rule it is a parse of what
 		// this request adds to the conversation: the rest was read with
@@ -224,10 +225,12 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 			}
 			findings = append(findings, pure...)
 
+			repeated := p.cost.CountAction(sessionID, key, first, tc, policy)
 			var counted []Finding
 			if first {
 				counted = p.cost.CheckLoop(sessionID, tc, policy.LoopThreshold)
 				counted = append(counted, p.cost.CountCall(sessionID, tc, policy)...)
+				counted = append(counted, repeated...)
 				p.memo.Remember(sessionID, key, counted)
 
 				// A call recorded from the model's answer has its entry
@@ -247,6 +250,12 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 				turn.keep(tc, pure, counted)
 			}
 		}
+
+		// The results say which calls the agent has made, also when it
+		// doesn't send the calls.
+		answered := p.cost.CountResults(sessionID, hist.ResultIDs(), calls, policy)
+		findings = append(findings, answered...)
+		loose = append(loose, answered...)
 
 		// A Tier2Detector is handed the whole conversation. Along a trail
 		// that is the known calls and results without their text, then
@@ -291,7 +300,7 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 	blocked := false
 	var fresh, relevant []Finding
 	for _, f := range findings {
-		blocking := isBlocking(policy, f.Type)
+		blocking := refusesRequest(policy, f)
 		if blocking {
 			blocked = true
 		}
@@ -304,7 +313,7 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 	}
 
 	for _, f := range loose {
-		if blocked && isBlocking(policy, f.Type) {
+		if blocked && refusesRequest(policy, f) {
 			continue // it is in the entry for the refused request, below
 		}
 		e := p.entry(req, sessionID, record.KindFinding, []Finding{f})
@@ -314,7 +323,7 @@ func (p *ProxyDetector) Detect(ctx context.Context, req *http.Request, body []by
 	if blocked {
 		var why []Finding
 		for _, f := range findings {
-			if isBlocking(policy, f.Type) {
+			if refusesRequest(policy, f) {
 				why = append(why, f)
 			}
 		}
@@ -336,8 +345,9 @@ var argumentFindingTypes = []string{"shell_metacharacters", "path_traversal", "s
 // refused when the policy blocks on oversized calls as such
 // ("oversized_tool_call" in FailClosedTypes) or on any finding that only
 // reading the arguments could have produced: letting it through would
-// turn "pad the call" into a way past those.
-func (p *ProxyDetector) OversizedToolCall(req *http.Request, held int) (bool, error) {
+// turn "pad the call" into a way past those. tools are the names of the
+// calls held.
+func (p *ProxyDetector) OversizedToolCall(req *http.Request, tools []string, held int) (bool, error) {
 	policy := p.policy.Get()
 	f := Finding{
 		Type:      "oversized_tool_call",
@@ -353,6 +363,13 @@ func (p *ProxyDetector) OversizedToolCall(req *http.Request, held int) (bool, er
 	}
 	for _, ap := range policy.ArgPatterns {
 		block = block || isBlocking(policy, ap.Type)
+	}
+	// Whether a call is a repeat can't be told without its arguments. That
+	// matters for the tools that must not repeat one, and for no others.
+	if len(policy.NoRepeat) > 0 && isBlocking(policy, RepeatedAction) {
+		for _, name := range tools {
+			block = block || name == "" || policy.MustNotRepeat(name)
+		}
 	}
 	return block, asError([]Finding{f})
 }
@@ -387,12 +404,13 @@ func (p *ProxyDetector) DetectionSkipped(req *http.Request, stage string, size i
 //   - Anything stateful (loop, fan-out, chain tracking, handoff/RecordUse):
 //     this same tool call gets checked again via Detect once the agent
 //     echoes it back as history, and running a stateful check twice for
-//     one logical call would double-count it. Call limits are the one
-//     stateful check that is read here, and only read: when going over a
-//     limit blocks, the calls in this answer are compared with what Detect
-//     has counted so far, so the call that would go over never reaches
-//     the agent. Counting stays in Detect. When the limit only logs,
-//     nothing is reported here; Detect reports the call once it is echoed.
+//     one logical call would double-count it. Call limits and repeated
+//     actions are the two stateful checks that are read here, and only
+//     read: when they block, the calls in this answer are compared with
+//     what Detect has counted so far, so the call that would go over a
+//     limit, or be made twice, never reaches the agent. Counting stays in
+//     Detect. When they only log, nothing is reported here; Detect reports
+//     the call once it is echoed.
 //   - CheckRoleGrant: privilege_escalation is one of the finding types the
 //     control plane's shadow-pipeline correlation counts toward
 //     quarantine (internal/controlplane/correlation.go). Reporting it from
@@ -402,6 +420,8 @@ func (p *ProxyDetector) DetectionSkipped(req *http.Request, stage string, size i
 func (p *ProxyDetector) Inspect(ctx context.Context, req *http.Request, body []byte) (bool, []byte, error) {
 	policy := p.policy.Get()
 	sessionID := sessionIDFromRequest(req)
+	// An answer made earlier can be read again (GET /v1/responses/{id}).
+	fetched := req.Method == http.MethodGet
 
 	calls, err := transport.ExtractResponseToolCalls(p.provider, body)
 	if err != nil || len(calls) == 0 {
@@ -419,6 +439,9 @@ func (p *ProxyDetector) Inspect(ctx context.Context, req *http.Request, body []b
 	if isBlocking(policy, CallLimitExceeded) {
 		findings = append(findings, p.cost.CallsOverLimit(sessionID, calls, policy)...)
 	}
+	if isBlocking(policy, RepeatedAction) {
+		findings = append(findings, p.cost.RepeatedActions(sessionID, calls, fetched, policy)...)
+	}
 	if t, ok := p.tier2.(Tier2ResponseDetector); ok {
 		findings = append(findings, t.CheckResponse(CheckContext{
 			SessionID:       sessionID,
@@ -435,6 +458,10 @@ func (p *ProxyDetector) Inspect(ctx context.Context, req *http.Request, body []b
 			blocked = true
 			break
 		}
+	}
+
+	if !blocked {
+		p.cost.HandOver(sessionID, calls, fetched, policy)
 	}
 
 	// Every call in the answer goes into the record, with the findings
@@ -479,6 +506,13 @@ func isBlocking(policy Policy, findingType string) bool {
 	}
 	_, ok := policy.FailClosedTypes[findingType]
 	return ok
+}
+
+// refusesRequest reports whether a finding about a request refuses it. A
+// repeated action is the exception to isBlocking: it is stopped in the
+// model's answer or not at all (see repeat.go).
+func refusesRequest(policy Policy, f Finding) bool {
+	return f.Type != RepeatedAction && isBlocking(policy, f.Type)
 }
 
 // sessionIDFromRequest returns the session the proxy settled on before

@@ -139,7 +139,7 @@ func TestOversizedToolCall(t *testing.T) {
 		}
 		rep := &captureReporter{}
 		d := NewProxyDetector(NewPolicyStore(p), transport.OpenAI, NewCostTracker(), rep, nil)
-		block, reason := d.OversizedToolCall(req(), 5<<20)
+		block, reason := d.OversizedToolCall(req(), []string{"write_file"}, 5<<20)
 		if block != c.wantBlock || reason == nil {
 			t.Errorf("%s: block=%v reason=%v, want block=%v with a reason", c.name, block, reason, c.wantBlock)
 		}

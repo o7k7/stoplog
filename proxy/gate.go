@@ -219,7 +219,7 @@ func (g *toolCallGate) overflow() {
 		return
 	}
 	if d, ok := g.inspector.(OversizeDecider); ok {
-		if block, reason := d.OversizedToolCall(g.req, g.held.Len()+g.pending.Len()); block {
+		if block, reason := d.OversizedToolCall(g.req, g.asm.ToolNames(), g.held.Len()+g.pending.Len()); block {
 			log.Printf("streamed tool call over %d bytes blocked unchecked: %s %s: %v", maxHeldBytes, g.req.Method, g.req.URL.Path, reason)
 			g.block(reason)
 			return

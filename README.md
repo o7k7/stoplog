@@ -47,6 +47,7 @@ All checks run in-process — no network call, no data leaves your environment.
 | `recursive_loop` | Same tool+args hash appears ≥ N times in the last 20 calls. Seen after the agent got the call, so it ends a loop but [does not stop a repeat](#an-action-that-must-not-run-twice) | `LOOP_THRESHOLD` |
 | `subagent_fanout_explosion` | Parent session spawns more than N child sessions | `MAX_FANOUT` |
 | `call_limit_exceeded` | A session makes more calls than its limit to one tool, to the tools with a label, or to tools altogether | `CALL_LIMITS` |
+| `repeated_action` | A session makes the same call, with the same arguments, a second time to a tool you named | `NO_REPEAT` |
 | `token_budget_exceeded` | Session's cumulative token usage crosses the budget | `TOKEN_BUDGET` |
 | `user_token_budget_exceeded` | One end user (`X-Stoplog-User`) has used the tokens a user may use in a day, across all their sessions | `USER_TOKEN_BUDGET` |
 | `tool_definition_changed` | A request offers the model a tool under a known name with a description or parameters Stoplog has not seen for it | `WATCH_TOOL_DEFINITIONS` |
@@ -67,14 +68,22 @@ FAIL_CLOSED_TYPES=unauthorized_tool,path_traversal,shell_metacharacters
 
 #### An action that must not run twice
 
-A tool fails without saying whether it did its work, and the model calls it again: the customer gets two refunds. The loop check does not prevent this, even with `LOOP_THRESHOLD=2`. It counts a call when the agent sends it back as history, so the call that reaches the threshold has already been handed to the agent, and only the next request is refused. Use a call limit, which is checked before the agent gets the call:
+A tool fails without saying whether it did its work, and the model calls it again: the customer gets two refunds. The loop check does not prevent this, even with `LOOP_THRESHOLD=2`. It counts a call when the agent sends it back as history, so the call that reaches the threshold has already been handed to the agent, and only the next request is refused. Name the tools for which a repeat does harm:
 
 ```bash
-CALL_LIMITS=create_refund:1
-FAIL_CLOSED_TYPES=call_limit_exceeded
+NO_REPEAT=create_refund,@sends
+FAIL_CLOSED_TYPES=repeated_action
 ```
 
-The limit counts every call to the tool in a session, whatever its arguments, so here a second refund for a different order is stopped too. The safest place to prevent a repeat is the tool itself: a request key that makes a second call return the first result.
+A session can then make each call to these tools once. The same call with the same arguments is stopped in the model's answer, before your agent can run it; a refund for another order goes through. When one answer asks for the same call twice, neither is let through, and the reason says to ask once. An entry is a tool or a label from `TOOL_LABELS`. With `ON_BLOCK=message` the model is told to check whether the first call worked. Without the type in `FAIL_CLOSED_TYPES`, the repeat is reported once your agent has made it.
+
+- **It can't tell whether the first call worked.** When it did not, the repeat that would have been right is stopped as well. Leave out tools that are safe to call again.
+- **A changed argument makes it another call.** If the model rewords an email or makes up a new request key, the repeat goes through. A call limit (`CALL_LIMITS=create_refund:1`) also stops that, and every other refund in the session.
+- **Set `X-Stoplog-Session` for jobs that start with the same message every time.** Without it, runs that start with the same words count as one session, until four hours pass without a request, and the second run's email looks like a repeat. An agent on the Responses API that sends `previous_response_id` instead of the conversation needs the header too: its later requests hold nothing that tells one conversation from another.
+- **A call counts once your agent has sent it, or its result, back to the model.** Two requests of one session at the same moment can both get the same call. What Stoplog knows is kept in memory, and a restart reads it again from the conversation, if your agent sends it.
+- **A repeat that got through is only reported.** That happens when a check ran out of its 8 ms, for example. The conversation goes on, since refusing it would not undo the call.
+
+The safest place to prevent a repeat is the tool itself: a request key that makes a second call return the first result.
 
 #### A budget per user
 
@@ -128,7 +137,7 @@ With `ON_BLOCK=message` a block is an ordinary answer instead: an assistant mess
 - **A refused request is answered the same way:** a session over its token budget or caught in a loop gets the message as the model's answer, and the request never reaches the provider.
 - **Your agent sees no error,** so look for `[Stoplog]` in an answer, or at the record and the console, to know that a block happened.
 
-Two of the types are about the limits of checking itself. Add `detection_skipped` to refuse traffic a check could not finish in time, instead of letting it through: without it, a conversation that is already very long when Stoplog first meets it is not checked on that request. A streamed tool call too large to hold is refused whenever any argument finding (or `oversized_tool_call` itself) is fail-closed.
+Two of the types are about the limits of checking itself. Add `detection_skipped` to refuse traffic a check could not finish in time, instead of letting it through: without it, a conversation that is already very long when Stoplog first meets it is not checked on that request. A streamed tool call too large to hold is refused whenever any argument finding (or `oversized_tool_call` itself) is fail-closed. With `repeated_action` fail-closed, that goes for calls to the tools in `NO_REPEAT` only.
 
 ---
 
@@ -243,10 +252,13 @@ MAX_FANOUT=10
 # Limits on actions  (calls per session; a target is a tool, @label, or * for every tool)
 CALL_LIMITS=send_email:5;@changes:20;*:200
 
+# Calls a session may not make twice with the same arguments  (a tool, or @label)
+NO_REPEAT=create_refund,@sends
+
 # Tools that run shell commands  (empty = go by name: bash, shell, run_command, ...)
 SHELL_TOOLS=bash,run_job
 
-# What your tools do  (used by CALL_LIMITS, and by more checks in the Pro build)
+# What your tools do  (used by CALL_LIMITS and NO_REPEAT, and by more checks in the Pro build)
 #   outside = reads content other people wrote    private = reads secrets or private data
 #   changes = writes, deletes, runs or pays       sends   = can send data out
 TOOL_LABELS=fetch_page:outside;read_crm:private;send_email:sends

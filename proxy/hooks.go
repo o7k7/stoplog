@@ -83,11 +83,12 @@ func notifySkipped(detector any, req *http.Request, stage string, size int) (blo
 // OversizeDecider is optionally implemented by a ResponseDetector to say
 // what happens to a streamed tool call too large for the gate to hold
 // until it is complete (see toolCallGate.overflow). By then the call has
-// been checked by name only; its arguments were never seen whole. block
-// true refuses the call, with reason as the message the agent gets.
+// been checked by name only; its arguments were never seen whole. tools
+// are the names of the calls held, "" for one not known yet. block true
+// refuses the call, with reason as the message the agent gets.
 // Without this the call is released, as every unfinished check is.
 type OversizeDecider interface {
-	OversizedToolCall(req *http.Request, held int) (block bool, reason error)
+	OversizedToolCall(req *http.Request, tools []string, held int) (block bool, reason error)
 }
 
 // Sink receives a captured copy of a response body once the stream to the

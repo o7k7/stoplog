@@ -172,13 +172,21 @@ func (c *CostTracker) CallsOverLimit(sessionID string, calls []transport.ToolCal
 
 	counted := c.calls[sessionID]
 	pending := make(map[string]int)
+	taken := make(map[string]bool) // the limits the current call counts for
 	var findings []Finding
 	for _, tc := range calls {
+		if !tc.Variant {
+			clear(taken)
+		}
 		over := false
 		for _, l := range policy.CallLimits {
 			if !l.Covers(policy, tc.Name) {
 				continue
 			}
+			if taken[l.Target()] {
+				continue
+			}
+			taken[l.Target()] = true
 			pending[l.Target()]++
 			if n := counted[l.Target()] + pending[l.Target()]; n > l.Max && !over {
 				findings = append(findings, l.finding(tc, sessionID, n))
