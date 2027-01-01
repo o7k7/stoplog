@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the release archives for every supported platform into ./dist,
-# plus a checksums file. Used by the release workflow and by
+# plus a list of what is in each program (an SBOM, in CycloneDX format) and
+# a checksums file. Used by the release workflow and by
 # "make release-build VERSION=v0.1.0" to rehearse a release locally.
 #
 # Usage: scripts/build-release.sh <version>      e.g. v0.1.0
@@ -9,6 +10,7 @@ set -euo pipefail
 
 VERSION="${1:?usage: scripts/build-release.sh <version>}"
 DIST=dist
+SBOM_TOOL=github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0
 PLATFORMS=(
   linux/amd64
   linux/arm64
@@ -21,6 +23,12 @@ PLATFORMS=(
 rm -rf "$DIST"
 mkdir -p "$DIST"
 
+# The SBOM tool is only needed here, so it goes to a folder of its own and
+# not into go.mod.
+tools=$(mktemp -d)
+trap 'rm -rf "$tools"' EXIT
+GOBIN="$tools" go install "$SBOM_TOOL"
+
 for platform in "${PLATFORMS[@]}"; do
   os="${platform%/*}"
   arch="${platform#*/}"
@@ -32,6 +40,9 @@ for platform in "${PLATFORMS[@]}"; do
   mkdir -p "$stage"
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
     go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$stage/$bin" ./cmd/stoplog
+  # The same settings as the build above: they decide what goes into it.
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+    "$tools/cyclonedx-gomod" app -json -std -licenses -main cmd/stoplog -output "$DIST/$name.cdx.json" .
   cp LICENSE README.md .env.example "$stage/"
 
   if [[ "$os" == windows ]]; then
